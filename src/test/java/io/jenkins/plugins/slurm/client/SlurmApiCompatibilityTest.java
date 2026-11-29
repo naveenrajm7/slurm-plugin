@@ -216,7 +216,7 @@ class SlurmApiCompatibilityTest {
                         if (!DISPLAY_ONLY.contains(entry.getKey() + "." + field)) {
                             problems.add(where + " is missing");
                         }
-                    } else if (!shape(reference, expected).equals(shape(candidate, actual))) {
+                    } else if (!isCompatible(shape(reference, expected), shape(candidate, actual))) {
                         problems.add(where + " is " + shape(candidate, actual) + ", reference has "
                                 + shape(reference, expected));
                     }
@@ -224,6 +224,17 @@ class SlurmApiCompatibilityTest {
             }
         }
         assertTrue(problems.isEmpty(), String.join("\n", problems));
+    }
+
+    /**
+     * Same shape, or a 32-bit integer that a version widened to 64 bits (v0.0.46 does this for job
+     * counts, job ids and the numbers in {@code *_no_val_struct}). Every value the plugin sends fits
+     * the wider type, and the values it reads are job ids, exit codes and counts well inside the 32-bit
+     * range. Any other change, including narrowing, is still reported.
+     */
+    private static boolean isCompatible(String referenceShape, String candidateShape) {
+        return referenceShape.equals(candidateShape)
+                || ("integer/int32".equals(referenceShape) && "integer/int64".equals(candidateShape));
     }
 
     private static JsonNode property(JsonNode spec, String version, String schema, String field) {

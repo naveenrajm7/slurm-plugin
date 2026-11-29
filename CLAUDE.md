@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Jenkins plugin that runs dynamic Jenkins agents as Slurm jobs. Analogous to the Kubernetes plugin — when a build needs an agent, the plugin submits a Slurm job via the Slurm REST API (`slurmrestd`), the job starts a Jenkins inbound agent, builds run, then the job is cancelled.
 
-**Key prerequisite**: Slurm cluster v24.11+ with `slurmrestd` enabled and JWT authentication. The plugin supports REST API versions v0.0.42 to v0.0.45 and picks one per cloud at runtime (`SlurmApiVersion`; see `docs/SLURM_VERSION_UPGRADE_GUIDE.md`).
+**Key prerequisite**: Slurm cluster v24.11+ with `slurmrestd` enabled and JWT authentication. The plugin supports REST API versions v0.0.42 to v0.0.46 and picks one per cloud at runtime (`SlurmApiVersion`; see `docs/SLURM_VERSION_UPGRADE_GUIDE.md`).
 
 ## Build Commands
 

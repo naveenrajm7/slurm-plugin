@@ -499,6 +499,7 @@ and removes the oldest, about two years after it was added.
 | `v0.0.43` | 25.05, 25.11, 26.05, 26.11 | 27.05 |
 | `v0.0.44` | 25.11, 26.05, 26.11, 27.05 | 27.11 |
 | `v0.0.45` | 26.05, 26.11, 27.05, 27.11 | 28.05 |
+| `v0.0.46` | 26.11, 27.05, 27.11, 28.05 | 28.11 |
 
 By default the plugin asks the server on first use and takes the newest version in this table
 that the server answers on. **Test Connection** shows the version in use. The choice is

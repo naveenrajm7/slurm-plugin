@@ -137,8 +137,8 @@ class SlurmClientVersionTest {
 
         assertEquals(SlurmApiVersion.V0_0_44, client.getApiVersion());
         assertFalse(client.isApiVersionConfigured());
-        assertEquals(pings(SlurmApiVersion.V0_0_45, SlurmApiVersion.V0_0_44), requests);
-        assertEquals(List.of(TOKEN, TOKEN), tokens, "detection must authenticate like every other request");
+        assertEquals(pings(SlurmApiVersion.V0_0_46, SlurmApiVersion.V0_0_45, SlurmApiVersion.V0_0_44), requests);
+        assertEquals(List.of(TOKEN, TOKEN, TOKEN), tokens, "detection must authenticate like every other request");
     }
 
     @Test
@@ -149,6 +149,7 @@ class SlurmClientVersionTest {
         assertEquals(SlurmApiVersion.V0_0_42, client.getApiVersion());
         assertEquals(
                 pings(
+                        SlurmApiVersion.V0_0_46,
                         SlurmApiVersion.V0_0_45,
                         SlurmApiVersion.V0_0_44,
                         SlurmApiVersion.V0_0_43,
@@ -158,14 +159,14 @@ class SlurmClientVersionTest {
 
     @Test
     void detectionRunsOncePerClient() throws Exception {
-        served.add(SlurmApiVersion.V0_0_45);
+        served.add(SlurmApiVersion.V0_0_46);
         SlurmClient client = client();
 
         client.listJobs();
         client.listJobs();
 
         assertEquals(
-                List.of("GET /slurm/v0.0.45/ping/", "GET /slurm/v0.0.45/jobs/", "GET /slurm/v0.0.45/jobs/"), requests);
+                List.of("GET /slurm/v0.0.46/ping/", "GET /slurm/v0.0.46/jobs/", "GET /slurm/v0.0.46/jobs/"), requests);
     }
 
     @Test
@@ -227,8 +228,8 @@ class SlurmClientVersionTest {
 
         ApiException first = assertThrows(ApiException.class, client::listJobs);
         assertEquals(SlurmClient.NO_SUPPORTED_VERSION_STATUS, first.getCode());
-        assertTrue(first.getMessage().contains("v0.0.45, v0.0.44, v0.0.43, v0.0.42"), first.getMessage());
-        assertEquals(4, requests.size());
+        assertTrue(first.getMessage().contains("v0.0.46, v0.0.45, v0.0.44, v0.0.43, v0.0.42"), first.getMessage());
+        assertEquals(5, requests.size());
 
         // The failure is not remembered: once the server serves a version, the same client works.
         served.add(SlurmApiVersion.V0_0_44);
@@ -243,11 +244,11 @@ class SlurmClientVersionTest {
 
         ApiException error = assertThrows(ApiException.class, client::getApiVersion);
         assertEquals(401, error.getCode());
-        assertEquals(pings(SlurmApiVersion.V0_0_45), requests);
+        assertEquals(pings(SlurmApiVersion.V0_0_46), requests);
         assertNull(client.getSlurmInfo(), "ping keeps reporting failure as null");
 
         forcedStatus = 0;
-        assertEquals(SlurmApiVersion.V0_0_45, client.getApiVersion());
+        assertEquals(SlurmApiVersion.V0_0_46, client.getApiVersion());
     }
 
     @Test
@@ -262,7 +263,7 @@ class SlurmClientVersionTest {
 
     @Test
     void valuesAndFieldsFromANewerServerDoNotFailTheResponse() throws Exception {
-        served.add(SlurmApiVersion.V0_0_45);
+        served.add(SlurmApiVersion.V0_0_46);
         SlurmClient client = client();
 
         jobStateBody = "{\"jobs\":[{\"job_id\":7,\"job_state\":[\"RUNNING\",\"STATE_FROM_THE_FUTURE\"],"
@@ -292,6 +293,6 @@ class SlurmClientVersionTest {
         assertNull(SlurmApiVersion.fromWireName("v0.0.41"));
         assertNull(SlurmApiVersion.fromWireName(""));
         assertNull(SlurmApiVersion.fromWireName(null));
-        assertEquals(SlurmApiVersion.V0_0_45, SlurmApiVersion.newestFirst().get(0));
+        assertEquals(SlurmApiVersion.V0_0_46, SlurmApiVersion.newestFirst().get(0));
     }
 }

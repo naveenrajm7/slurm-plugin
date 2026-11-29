@@ -18,6 +18,7 @@ import java.util.stream.Stream;
  * the plugin uses have the same shape in every spec under {@code src/main/openapi}.
  */
 public enum SlurmApiVersion {
+    V0_0_46("v0.0.46", "26.11", "28.11"),
     V0_0_45("v0.0.45", "26.05", "28.05"),
     V0_0_44("v0.0.44", "25.11", "27.11"),
     V0_0_43("v0.0.43", "25.05", "27.05"),

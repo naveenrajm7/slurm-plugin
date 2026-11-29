@@ -120,7 +120,7 @@ class SlurmClientProviderTest {
 
         IllegalArgumentException error =
                 assertThrows(IllegalArgumentException.class, () -> cloud.setApiVersion("v0.0.39"));
-        assertTrue(error.getMessage().contains("v0.0.45"), error.getMessage());
+        assertTrue(error.getMessage().contains("v0.0.46"), error.getMessage());
         assertEquals("v0.0.44", cloud.getApiVersion(), "a rejected value must not replace the current one");
     }
 
