@@ -54,7 +54,7 @@ Issues and items to revisit, discovered during AI-assisted development and valid
   - A cloud auto-detects the newest version the server answers on (first call, cached with the client for 30 minutes), or is pinned with **REST API version** / JCasC `apiVersion`. Test Connection shows the version
   - The build no longer runs Python: `src/main/openapi/client/slurm-client.json` is committed, and specs moved out of `src/main/resources` so they are not shipped. `jackson-databind-nullable` is no longer bundled
   - Unknown enum values from a newer server parse to a sentinel instead of failing the response
-  - `SlurmApiCompatibilityTest` checks the six operations and the fields the plugin uses against the spec of each version (v0.0.43 to v0.0.45 specs from SlinkyProject/slurm-client, v0.0.46 from a Slurm 26.11.0 `/openapi/v3`). v0.0.45 drops the display-only ping fields `pinged` and `mode`; v0.0.46 widens several `int32` fields to `int64`, which the test accepts
+  - `SlurmApiCompatibilityTest` checks the six operations and the fields the plugin uses against the spec of each version (v0.0.43 to v0.0.45 specs from SlinkyProject/slurm-client, v0.0.46 generated on a Slurm 26.11.0 controller). v0.0.45 drops the display-only ping fields `pinged` and `mode`; v0.0.46 widens several `int32` fields to `int64`, which the test accepts
   - Not yet run against a live cluster on any version
 
 - [x] **Template UI minimum time limit (issue #60)** (`fix/issue-60-minimum-time-limit`)

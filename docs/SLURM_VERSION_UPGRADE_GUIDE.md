@@ -61,10 +61,9 @@ version on both `/slurm/` and `/slurmdb/`.
 Specs for all five versions are in the repository. `slurm-v0.0.42.json` was generated on a
 24.11 cluster. The `v0.0.43`, `v0.0.44` and `v0.0.45` specs come from SchedMD's
 [SlinkyProject/slurm-client](https://github.com/SlinkyProject/slurm-client) (`api/v00NN/slurm-openapi.gen.json`,
-commit `17ec635`), generated from Slurm 25.05.8, 25.11.8 and 26.05.3. `slurm-v0.0.46.json` comes
-from a Slurm 26.11.0 slurmrestd: its `/openapi/v3` document lists every version the server serves,
-and the file is that document reduced to the `/v0.0.46/` paths and the `v0.0.46_` schemas (SlinkyProject
-has no v0.0.46 spec yet).
+commit `17ec635`), generated from Slurm 25.05.8, 25.11.8 and 26.05.3. `slurm-v0.0.46.json` was
+generated on a Slurm 26.11.0 controller with `slurmrestd --generate-openapi-spec -s slurmctld,slurmdbd
+-d v0.0.46` (SlinkyProject has no v0.0.46 spec yet).
 
 Known differences the plugin tolerates:
 
@@ -91,7 +90,9 @@ not failed, to mark that version as unverified.
    Without shell access to a controller, download `/openapi/v3` from a running slurmrestd (send
    the JWT in `X-SLURM-USER-TOKEN`) and keep only the paths containing `/v0.0.47/` and the schemas
    starting with `v0.0.47_`. Set `info.x-slurm.data_parsers` to that one version. The document
-   lists several versions, while the specs in this repository hold one.
+   lists several versions, while the specs in this repository hold one. For v0.0.46 this gave the
+   same paths and schemas as `--generate-openapi-spec`, plus the two `/util/` paths
+   (`hostlist`, `hostnames`) that the plugin does not use.
 
 2. Copy it to `src/main/openapi/slurm-v0.0.47.json`.
 
