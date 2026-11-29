@@ -1326,7 +1326,10 @@ public class SlurmCloud extends AbstractCloudImpl {
         }
 
         /** Auto-detect plus every REST API version this plugin release supports, newest first. */
+        @RequirePOST
         public ListBoxModel doFillApiVersionItems() {
+            Jenkins.get().checkPermission(Jenkins.MANAGE);
+
             ListBoxModel items = new ListBoxModel();
             items.add("Auto-detect (newest version the server serves)", "");
             for (SlurmApiVersion version : SlurmApiVersion.newestFirst()) {
