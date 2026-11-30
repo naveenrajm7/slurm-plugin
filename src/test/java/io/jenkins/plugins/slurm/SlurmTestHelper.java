@@ -139,6 +139,34 @@ final class SlurmTestHelper {
         throw new TimeoutException("Timed out waiting for Slurm agent launch threads to finish");
     }
 
+    /**
+     * Queues {@code count} buildable items waiting on {@code labelExpression}. {@code provision()}
+     * plans agents for waiting items only, so a test that provisions needs real demand in the queue.
+     */
+    static void queueItems(jenkins.model.Jenkins jenkins, String labelExpression, int count) throws Exception {
+        hudson.model.Label label = jenkins.getLabel(labelExpression);
+        for (int i = 0; i < count; i++) {
+            hudson.model.FreeStyleProject project = jenkins.createProject(
+                    hudson.model.FreeStyleProject.class, "waiting-" + System.nanoTime() + "-" + i);
+            project.setAssignedLabel(label);
+            if (project.scheduleBuild2(0) == null) {
+                throw new AssertionError("could not schedule " + project.getName());
+            }
+        }
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+        while (System.currentTimeMillis() < deadline) {
+            jenkins.getQueue().maintain();
+            long buildable = jenkins.getQueue().getBuildableItems().stream()
+                    .filter(item -> label.equals(item.getAssignedLabel()))
+                    .count();
+            if (buildable >= count) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("items for " + labelExpression + " did not become buildable");
+    }
+
     static Collection<PlannedNode> provisionAndAwait(
             SlurmCloud cloud, jenkins.model.Jenkins jenkins, String label, int excessWorkload)
             throws InterruptedException, TimeoutException {

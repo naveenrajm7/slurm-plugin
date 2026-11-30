@@ -6,7 +6,6 @@ import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
-import hudson.model.Computer;
 import hudson.model.Descriptor;
 import hudson.model.Item;
 import hudson.model.Job;
@@ -484,19 +483,22 @@ public class SlurmCloud extends AbstractCloudImpl {
         Set<String> allInProvisioning = InProvisioning.getAllInProvisioning(label);
         LOGGER.log(Level.FINE, "In provisioning for label {0}: {1}", new Object[] {label, allInProvisioning});
 
-        // Calculate how many we actually need to provision
-        // Subtract agents already being provisioned and idle executors already online for this label
-        int availableExecutors = countAvailableExecutorsForLabel(label);
-        int toBeProvisioned = Math.max(0, excessWorkload - allInProvisioning.size() - availableExecutors);
+        // Jenkins core has already subtracted planned and connecting agents (and idle executors)
+        // from excessWorkload before it calls provision(). Subtracting the launching agents here
+        // again would stop submission at half of the queue (issue #71). Instead the demand is
+        // bounded by the queued items no launching agent has claimed yet. Core's connecting term is
+        // a moving average that lags, so excessWorkload alone can still overshoot for a few rounds.
+        int unclaimedItems = JobUtils.countUnclaimedBuildableItems(label);
+        int toBeProvisioned = Math.max(0, Math.min(excessWorkload, unclaimedItems));
 
         LOGGER.info("Slurm Cloud: Provision request for label=" + label + ", excessWorkload="
-                + excessWorkload + ", inProvisioning="
-                + allInProvisioning.size() + ", availableExecutors="
-                + availableExecutors + ", toBeProvisioned="
+                + excessWorkload + ", unclaimedQueueItems="
+                + unclaimedItems + ", inProvisioning="
+                + allInProvisioning.size() + ", toBeProvisioned="
                 + toBeProvisioned);
 
         if (toBeProvisioned <= 0) {
-            LOGGER.fine("Slurm Cloud: Nothing to provision - agents already being provisioned");
+            LOGGER.fine("Slurm Cloud: Nothing to provision - every queued item for the label has an agent");
             return Collections.emptyList();
         }
 
@@ -560,32 +562,6 @@ public class SlurmCloud extends AbstractCloudImpl {
 
         LOGGER.info("Slurm Cloud: Planned " + plannedNodes.size() + " agents");
         return plannedNodes;
-    }
-
-    /**
-     * Counts idle executors on online Slurm agents that already satisfy {@code label}.
-     * Used as a safety net when Jenkins still reports excess workload while an agent is
-     * connected but not yet picked up by the queue.
-     */
-    private int countAvailableExecutorsForLabel(@CheckForNull Label label) {
-        if (label == null) {
-            return 0;
-        }
-        int available = 0;
-        for (Node node : label.getNodes()) {
-            if (!(node instanceof SlurmAgent slurmAgent)) {
-                continue;
-            }
-            if (!name.equals(slurmAgent.getCloudName())) {
-                continue;
-            }
-            Computer computer = node.toComputer();
-            if (computer == null || !computer.isOnline() || computer.isOffline() || !node.isAcceptingTasks()) {
-                continue;
-            }
-            available += computer.countIdle();
-        }
-        return available;
     }
 
     /**

@@ -97,6 +97,7 @@ class SlurmAgentNameCollisionTest {
             SlurmJobHeartbeats.clearForTest();
 
             try {
+                SlurmTestHelper.queueItems(j.jenkins, "linux", 2);
                 Label label = Label.get("linux");
                 Collection<PlannedNode> planned =
                         cloud.provision(new Cloud.CloudState(label, 0), 2);

@@ -47,6 +47,7 @@ class SlurmProvisioningLimitsTest {
         SlurmJobTemplate template = SlurmTestHelper.createTemplate("cpu", "linux", 10);
         SlurmCloud cloud = SlurmTestHelper.registerCloudWithTemplate(j.jenkins, "cluster-b", 2, template);
 
+        SlurmTestHelper.queueItems(j.jenkins, "linux", 5);
         assertEquals(
                 2,
                 SlurmTestHelper.provisionAndAwait(cloud, j.jenkins, "linux", 5).size());
@@ -57,6 +58,7 @@ class SlurmProvisioningLimitsTest {
         SlurmJobTemplate template = SlurmTestHelper.createTemplate("gpu", "gpu", 2);
         SlurmCloud cloud = SlurmTestHelper.registerCloudWithTemplate(j.jenkins, "cluster-c", 10, template);
 
+        SlurmTestHelper.queueItems(j.jenkins, "gpu", 5);
         assertEquals(
                 2, SlurmTestHelper.provisionAndAwait(cloud, j.jenkins, "gpu", 5).size());
     }
@@ -69,6 +71,7 @@ class SlurmProvisioningLimitsTest {
         j.jenkins.addNode(SlurmTestHelper.createStaticAgent("existing-1", cloud.name, template.getId()));
         j.jenkins.addNode(SlurmTestHelper.createStaticAgent("existing-2", cloud.name, template.getId()));
 
+        SlurmTestHelper.queueItems(j.jenkins, "linux", 10);
         assertEquals(
                 3,
                 SlurmTestHelper.provisionAndAwait(cloud, j.jenkins, "linux", 10).size());
@@ -81,6 +84,8 @@ class SlurmProvisioningLimitsTest {
         SlurmCloud cloudOne = SlurmTestHelper.registerCloudWithTemplate(j.jenkins, "cloud-one", 2, templateOne);
         SlurmCloud cloudTwo = SlurmTestHelper.registerCloudWithTemplate(j.jenkins, "cloud-two", 3, templateTwo);
 
+        SlurmTestHelper.queueItems(j.jenkins, "linux-one", 10);
+        SlurmTestHelper.queueItems(j.jenkins, "linux-two", 10);
         assertEquals(
                 2,
                 SlurmTestHelper.provisionAndAwait(cloudOne, j.jenkins, "linux-one", 10)
