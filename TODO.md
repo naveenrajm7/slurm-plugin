@@ -43,6 +43,11 @@ Issues and items to revisit, discovered during AI-assisted development and valid
 
 ## Done
 
+- [x] **Optional provisioning metrics** (`feature/optional-provisioning-metrics`)
+  - Counters and a submit-to-connect timer in the Metrics plugin registry when that plugin is installed
+  - No dependency on the Prometheus plugin; it scrapes the same registry if present
+  - Absent Metrics plugin: provisioning is unchanged
+
 - [x] **Provisioner subtracted connecting agents twice (issue #71)** (`fix/issue-71-double-subtraction`)
   - Core's `NodeProvisioner` already removes planned and connecting agents from `excessWorkload`; `SlurmCloud.doProvision` removed the launching agents (and idle executors) again, so only about half of the queued builds got a Slurm job
   - Demand is now `min(excessWorkload, buildable queue items for the label that no launching agent has claimed)`. The claims are the ones `createPlannedNode` already records, so an agent counts only against the item it was planned for. This also covers the overlapping-label count in #66 (the in-provisioning set is no longer subtracted)

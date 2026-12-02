@@ -186,6 +186,7 @@ public class SlurmReaper extends AsyncPeriodicWork {
             buildListener.getLogger().println("[Slurm] " + message);
             agentLog(agent).println("[Slurm] " + message);
             cloud.cancelJob(jobId, buildListener);
+            SlurmMetrics.jobCancelled(jobId);
         }
         Node registered = jenkins.getNode(agent.getNodeName());
         if (registered == null) {
