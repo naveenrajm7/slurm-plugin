@@ -53,8 +53,21 @@ class SlurmInFlightDemandTest {
                 InProvisioning.getAllInProvisioning(gfx1101).contains(waiting.getNodeName()),
                 "a launching agent with a multi-word template label has to count as in provisioning");
 
-        Collection<?> planned = cloud.provision(new Cloud.CloudState(gfx1101, 0), 1);
-        assertEquals(0, planned.size(), "one in-flight agent covers the one queued executor");
+        j.jenkins.setNumExecutors(0);
+        JobUtils.clearProvisioningClaimsForTest();
+        try {
+            SlurmTestHelper.queueItems(j.jenkins, "gfx1101", 1);
+            assertEquals(1, JobUtils.countUnclaimedBuildableItems(gfx1101));
+            // The waiting agent holds the claim on the one queued item, as createPlannedNode does.
+            JobUtils.ProvisioningOwner owner = JobUtils.claimProvisioningOwner(gfx1101, LABELS, waiting.getNodeName());
+            assertNotNull(owner);
+            waiting.trackProvisioningOwner(owner);
+            assertEquals(0, JobUtils.countUnclaimedBuildableItems(gfx1101));
+            Collection<?> planned = cloud.provision(new Cloud.CloudState(gfx1101, 0), 1);
+            assertEquals(0, planned.size(), "one in-flight agent covers the one queued executor");
+        } finally {
+            JobUtils.clearProvisioningClaimsForTest();
+        }
     }
 
     @Test
@@ -66,9 +79,7 @@ class SlurmInFlightDemandTest {
             run = scheduleWaiting(j, "one-build");
             SlurmAgent agent = agent("mici-alola", "late-agent", "template", "testcloud");
             assertTrue(agent.getLabelString().contains("testcloud"));
-            assertFalse(
-                    SlurmLauncher.shouldStopWaitingForBuild(agent),
-                    "the waiting build must keep this agent");
+            assertFalse(SlurmLauncher.shouldStopWaitingForBuild(agent), "the waiting build must keep this agent");
             assertNotNull(agent.getProvisioningQueueItemId());
         } finally {
             JobUtils.clearProvisioningClaimsForTest();
@@ -180,13 +191,12 @@ class SlurmInFlightDemandTest {
         }
     }
 
-    private static SlurmAgent agent(String cloudName, String name, String templateId, String labels)
-            throws Exception {
+    private static SlurmAgent agent(String cloudName, String name, String templateId, String labels) throws Exception {
         return agent(cloudName, name, templateId, labels, Node.Mode.NORMAL);
     }
 
-    private static SlurmAgent agent(
-            String cloudName, String name, String templateId, String labels, Node.Mode mode) throws Exception {
+    private static SlurmAgent agent(String cloudName, String name, String templateId, String labels, Node.Mode mode)
+            throws Exception {
         return new SlurmAgent(
                 name,
                 "test agent",

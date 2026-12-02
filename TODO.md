@@ -43,6 +43,12 @@ Issues and items to revisit, discovered during AI-assisted development and valid
 
 ## Done
 
+- [x] **Provisioner subtracted connecting agents twice (issue #71)** (`fix/issue-71-double-subtraction`)
+  - Core's `NodeProvisioner` already removes planned and connecting agents from `excessWorkload`; `SlurmCloud.doProvision` removed the launching agents (and idle executors) again, so only about half of the queued builds got a Slurm job
+  - Demand is now `min(excessWorkload, buildable queue items for the label that no launching agent has claimed)`. The claims are the ones `createPlannedNode` already records, so an agent counts only against the item it was planned for. This also covers the overlapping-label count in #66 (the in-provisioning set is no longer subtracted)
+  - Test: `SlurmProvisionerDemandTest` (drives the real `NodeProvisioner` with agents that stay connecting; 8 waiting items end with 8 agents, was 1)
+  - Not changed: #65 (agents stuck LAUNCHING after the job is RUNNING) and #66's per-label claim for unlabeled items, which are claimed when the agent launches
+
 - [x] **Reaper cancelled RUNNING jobs on temporarily offline agents (issue #68)** (`fix/issue-68-reaper-temporarily-offline`)
   - `SlurmReaper` and `SlurmGarbageCollection` decide on the remoting channel, not `isOnline()`. A connected agent that the disk space monitor (or an admin) marked temporarily offline keeps its Slurm job; the build finishes and run-once retention ends the agent
   - A RUNNING job is not cancelled while a build still holds an executor. The offline grace starts once the agent is idle

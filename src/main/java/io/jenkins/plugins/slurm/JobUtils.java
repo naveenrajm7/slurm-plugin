@@ -313,6 +313,31 @@ public final class JobUtils {
         return ProvisioningRelease.WAITING;
     }
 
+    /**
+     * Buildable queue items waiting on exactly {@code label} that no launching agent has claimed.
+     *
+     * <p>This is the demand {@link SlurmCloud} can still plan agents for. Every agent planned for
+     * an item claims it in {@link #claimProvisioningOwner(Label, String, String)}, so a claimed item
+     * already has its Slurm job and an agent never counts against an item it was not planned for,
+     * however many other label expressions it also satisfies. A {@code null} label counts unlabeled
+     * items, which are claimed when the agent launches.
+     */
+    static int countUnclaimedBuildableItems(@CheckForNull Label label) {
+        int unclaimed = 0;
+        synchronized (PROVISIONING_CLAIMS) {
+            for (Queue.BuildableItem item : Jenkins.get().getQueue().getBuildableItems()) {
+                if (PROVISIONING_CLAIMS.containsKey(item.getId())) {
+                    continue;
+                }
+                Label assigned = item.getAssignedLabel();
+                if (label == null ? assigned == null : label.equals(assigned)) {
+                    unclaimed++;
+                }
+            }
+        }
+        return unclaimed;
+    }
+
     static void releaseProvisioningClaim(long queueItemId) {
         PROVISIONING_CLAIMS.remove(queueItemId);
     }
