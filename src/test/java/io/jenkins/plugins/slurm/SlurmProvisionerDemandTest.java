@@ -140,15 +140,17 @@ class SlurmProvisionerDemandTest {
                     .getExtensionList(NodeProvisioner.NodeProvisionerInvoker.class)
                     .get(0);
 
-            int previous = -1;
-            int stableRounds = 0;
-            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(90);
-            while (System.currentTimeMillis() < deadline && stableRounds < 30) {
+            // Core ramps up on its own schedule, and that is slower on a busy CI machine, so
+            // wait for the agents instead of guessing when the provisioner has gone quiet.
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(150);
+            while (System.currentTimeMillis() < deadline && slurmAgents(j).size() < waiting) {
                 invoker.run();
                 Thread.sleep(200);
-                int agents = slurmAgents(j).size();
-                stableRounds = agents == previous ? stableRounds + 1 : 0;
-                previous = agents;
+            }
+            // Keep driving the provisioner: it must not plan beyond the waiting items.
+            for (int round = 0; round < 25; round++) {
+                invoker.run();
+                Thread.sleep(200);
             }
 
             assertEquals(
