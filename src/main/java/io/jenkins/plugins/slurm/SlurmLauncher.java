@@ -57,6 +57,13 @@ public class SlurmLauncher extends JNLPLauncher {
 
     private volatile boolean launched = false;
 
+    /**
+     * Persisted. {@link #problem} is transient, so the save inside {@code setTemporarilyOffline}
+     * drops it and {@link #isLaunchSupported()} would stay true. Once this is set, Jenkins must
+     * not launch the agent again.
+     */
+    private volatile boolean launchFailed;
+
     /** Override for tests. Production uses {@link #DEFAULT_SUBMIT_BACKOFF_MS}. */
     long[] submitBackoffMs = DEFAULT_SUBMIT_BACKOFF_MS.clone();
 
@@ -85,7 +92,12 @@ public class SlurmLauncher extends JNLPLauncher {
 
     @Override
     public boolean isLaunchSupported() {
-        return !launched;
+        return !launched && !launchFailed;
+    }
+
+    /** True once a launch has failed and must not be retried. Survives a node save. */
+    public boolean isLaunchFailed() {
+        return launchFailed;
     }
 
     @Override
@@ -107,17 +119,20 @@ public class SlurmLauncher extends JNLPLauncher {
 
         TaskListener console = consoleListener(agent, listener);
 
-        // Kubernetes pattern: Check if previous launch failed permanently
-        if (problem != null) {
-            LOGGER.severe("Launch previously failed permanently for agent: " + agent.getNodeName() + " - "
-                    + problem.getMessage());
-            console.getLogger().println("[Slurm] Agent launch previously failed: " + problem.getMessage());
-            console.error(problem.getMessage());
-            listener.error("Agent launch previously failed: " + problem.getMessage());
+        // A previous attempt failed. problem does not survive the node save, and an older
+        // corpse may only have the offline cause. Remove the node either way so it cannot
+        // keep holding a template slot, and persist launchFailed first so a save that lands
+        // after removal cannot be launched again.
+        if (launchFailed || problem != null || stuckWithoutJob(computer, agent)) {
+            String message = previousFailureMessage(computer);
+            LOGGER.severe("Launch previously failed permanently for agent: " + agent.getNodeName() + " - " + message);
+            console.getLogger().println("[Slurm] Agent launch previously failed: " + message);
+            console.error(message);
+            listener.error("Agent launch previously failed: " + message);
             listener.error("Not retrying - please check agent configuration and Slurm logs");
-            // Don't throw - just return and keep agent offline
-            // This prevents the exception from bubbling up and triggering retry logic
+            markLaunchFailed(agent);
             agent.releaseProvisioningOwner();
+            removeNodeOnFailure(agent);
             return;
         }
 
@@ -436,6 +451,55 @@ public class SlurmLauncher extends JNLPLauncher {
         } catch (IOException | InterruptedException removeEx) {
             LOGGER.log(Level.WARNING, "Failed to terminate node " + agent.getNodeName(), removeEx);
         }
+        // setTemporarilyOffline saves the node. On a busy controller that save can finish
+        // after removeNode and put the agent back. Drop it again if it is still registered.
+        removeIfStillRegistered(agent);
+    }
+
+    private void removeIfStillRegistered(SlurmAgent agent) {
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        if (jenkins == null) {
+            return;
+        }
+        hudson.model.Node still = jenkins.getNode(agent.getNodeName());
+        if (still == null) {
+            return;
+        }
+        try {
+            LOGGER.info("Removing Slurm agent still registered after terminate: " + agent.getNodeName());
+            jenkins.removeNode(still);
+        } catch (IOException e) {
+            LOGGER.log(Level.WARNING, "Failed to remove node " + agent.getNodeName(), e);
+        }
+    }
+
+    /**
+     * No job id and an offline cause means a launch already failed and the node was saved back.
+     * A node that has not been launched yet has no offline cause.
+     */
+    private static boolean stuckWithoutJob(SlaveComputer computer, SlurmAgent agent) {
+        return agent.getSlurmJobId() == null && computer.getOfflineCause() != null;
+    }
+
+    private String previousFailureMessage(SlaveComputer computer) {
+        if (problem != null && problem.getMessage() != null) {
+            return problem.getMessage();
+        }
+        String reason = computer.getOfflineCauseReason();
+        if (reason != null && !reason.isBlank()) {
+            return reason;
+        }
+        return "launch failed";
+    }
+
+    /** Persist the failure before removal so a node written back afterwards cannot be relaunched. */
+    private void markLaunchFailed(SlurmAgent agent) {
+        launchFailed = true;
+        try {
+            agent.save();
+        } catch (IOException e) {
+            LOGGER.log(Level.FINE, "Could not persist launch failure for " + agent.getNodeName(), e);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -709,12 +773,7 @@ public class SlurmLauncher extends JNLPLauncher {
         }
         computer.setTemporarilyOffline(true, new OfflineCause.UserCause(null, errorMsg));
         computer.updateProvisioningStatus(new SlurmJobStatus(jobId, jobState, null, null));
-
-        try {
-            agent.terminate();
-        } catch (IOException | InterruptedException removeEx) {
-            LOGGER.log(Level.WARNING, "Failed to terminate node " + agent.getNodeName(), removeEx);
-        }
+        removeNodeOnFailure(agent);
 
         throw new HandledLaunchException(errorMsg);
     }
@@ -1060,13 +1119,23 @@ public class SlurmLauncher extends JNLPLauncher {
     }
 
     /**
-     * True when the build this agent was provisioned for left the queue or finished
-     * before the agent connected.
+     * True when this agent should drop its Slurm job before it connects.
+     *
+     * <p>A claimed build that is still waiting keeps the agent. A claim that left the queue
+     * stops it. An agent that never claimed a build tries once more, matching unlabeled work
+     * when the agent is NORMAL and labeled work against its full labels including its name.
+     * If that still finds nothing, the agent is surplus: waiting out the connect timeout is
+     * what leaves pending Slurm jobs behind after the queue is empty.
      */
     static boolean shouldStopWaitingForBuild(SlurmAgent agent) {
         Long queueItemId = agent.getProvisioningQueueItemId();
         if (queueItemId == null) {
-            return false;
+            JobUtils.ProvisioningOwner owner = JobUtils.claimProvisioningOwner(agent);
+            if (owner != null) {
+                agent.trackProvisioningOwner(owner);
+                return false;
+            }
+            return true;
         }
         return JobUtils.provisioningOwnerReleased(queueItemId, agent.getProvisioningRun());
     }
@@ -1083,9 +1152,12 @@ public class SlurmLauncher extends JNLPLauncher {
             SlurmComputer computer, SlurmAgent agent, SlurmCloud cloud, String jobId, TaskListener listener)
             throws IOException {
         Long queueItemId = agent.getProvisioningQueueItemId();
-        JobUtils.ProvisioningRelease release = queueItemId == null
-                ? JobUtils.ProvisioningRelease.BUILD_FINISHED
-                : JobUtils.classifyProvisioningRelease(queueItemId, agent.getProvisioningRun());
+        if (queueItemId == null) {
+            stopUnclaimedSurplus(computer, agent, cloud, jobId, listener);
+            return;
+        }
+        JobUtils.ProvisioningRelease release =
+                JobUtils.classifyProvisioningRelease(queueItemId, agent.getProvisioningRun());
         boolean handoff = release == JobUtils.ProvisioningRelease.TAKEN_BY_ANOTHER_EXECUTOR;
         String message = handoff ? handoffMessage(jobId) : finishedBeforeConnectMessage(agent);
 
@@ -1140,8 +1212,58 @@ public class SlurmLauncher extends JNLPLauncher {
         } catch (IOException | InterruptedException removeEx) {
             LOGGER.log(Level.WARNING, "Failed to terminate node " + agent.getNodeName(), removeEx);
         }
+        removeIfStillRegistered(agent);
 
         throw failure;
+    }
+
+    /**
+     * Cancels a Slurm job that no queued build is waiting on.
+     *
+     * <p>This is not a launch failure. The agent never claimed a build, so the queue item that
+     * caused provisioning — if it still exists — belongs to another agent and must keep running.
+     */
+    private void stopUnclaimedSurplus(
+            SlurmComputer computer, SlurmAgent agent, SlurmCloud cloud, String jobId, TaskListener listener)
+            throws IOException {
+        String message = surplusMessage(agent, jobId);
+        TaskListener console = consoleListener(agent, listener);
+        console.getLogger().println("[Slurm] " + message);
+        if (console != listener) {
+            listener.getLogger().println("[Slurm] " + message);
+        }
+        SlurmCloudStats.attachLaunchingOk(agent, message);
+
+        ProvisioningOwnerGoneException failure = new ProvisioningOwnerGoneException(message);
+        setProblem(failure);
+        LOGGER.info(message);
+
+        if (jobId != null && cloud != null) {
+            cloud.cancelJob(jobId, console);
+            SlurmCloudStats.attachLaunchingOk(agent, "Slurm job " + jobId + " cancelled");
+        }
+
+        if (computer != null) {
+            computer.setTemporarilyOffline(true, new OfflineCause.UserCause(null, message));
+        }
+
+        try {
+            agent.terminate();
+            LOGGER.info("Terminated surplus agent " + agent.getNodeName());
+        } catch (IOException | InterruptedException removeEx) {
+            LOGGER.log(Level.WARNING, "Failed to terminate node " + agent.getNodeName(), removeEx);
+        }
+
+        removeIfStillRegistered(agent);
+
+        throw failure;
+    }
+
+    private static String surplusMessage(SlurmAgent agent, @CheckForNull String jobId) {
+        if (jobId != null) {
+            return "No queued build is waiting for agent " + agent.getNodeName() + "; cancelling Slurm job " + jobId;
+        }
+        return "No queued build is waiting for agent " + agent.getNodeName() + "; no Slurm job was submitted";
     }
 
     private static String finishedBeforeConnectMessage(SlurmAgent agent) {
@@ -1202,6 +1324,9 @@ public class SlurmLauncher extends JNLPLauncher {
      */
     public void setProblem(@CheckForNull Throwable problem) {
         this.problem = problem;
+        if (problem != null) {
+            launchFailed = true;
+        }
     }
 
     @Extension

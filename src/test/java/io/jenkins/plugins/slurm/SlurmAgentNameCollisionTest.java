@@ -97,6 +97,7 @@ class SlurmAgentNameCollisionTest {
             SlurmJobHeartbeats.clearForTest();
 
             try {
+                SlurmTestHelper.queueItems(j.jenkins, "linux", 2);
                 Label label = Label.get("linux");
                 Collection<PlannedNode> planned =
                         cloud.provision(new Cloud.CloudState(label, 0), 2);
@@ -121,6 +122,9 @@ class SlurmAgentNameCollisionTest {
                 for (SlurmAgent agent : created) {
                     awaitJobId(agent);
                 }
+                assertTrue(
+                        cloud.launchesFinished.await(30, TimeUnit.SECONDS),
+                        "both launchers must finish recording their cloud-stats lifecycle");
 
                 Set<String> jobIds = created.stream().map(SlurmAgent::getSlurmJobId).collect(Collectors.toSet());
                 assertEquals(2, jobIds.size(), "each launch submits its own Slurm job id");
@@ -163,20 +167,29 @@ class SlurmAgentNameCollisionTest {
 
                 Set<String> liveJobIds =
                         SlurmGarbageCollection.PeriodicGarbageCollection.liveJobIdsForCloud(cloud.name);
-                assertEquals(jobIds, liveJobIds);
+                assertTrue(liveJobIds.isEmpty(), "an offline computer does not protect its Slurm job");
 
                 SlurmGarbageCollection.PeriodicGarbageCollection.refreshLiveAgents();
                 long afterTimeout = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
                 for (String jobId : jobIds) {
                     assertNotNull(SlurmJobHeartbeats.getLastRefresh(jobId));
-                    assertFalse(
-                            SlurmGarbageCollection.shouldCancelOrphan(
-                                    jobId, liveJobIds, Duration.ofMinutes(5), afterTimeout),
-                            "registered agent job " + jobId + " must not be treated as an orphan");
                     assertTrue(
                             SlurmGarbageCollection.shouldCancelOrphan(
-                                    jobId, Set.of(), Duration.ofMinutes(5), afterTimeout),
-                            "the same job is an orphan once no registered agent owns it");
+                                    jobId, liveJobIds, Duration.ofMinutes(5), afterTimeout),
+                            "offline agent job " + jobId + " is an orphan once its heartbeat is stale");
+                }
+
+                for (SlurmAgent agent : created) {
+                    ((SlurmComputer) agent.toComputer()).setLaunching(true);
+                }
+                Set<String> connecting =
+                        SlurmGarbageCollection.PeriodicGarbageCollection.liveJobIdsForCloud(cloud.name);
+                assertEquals(jobIds, connecting, "a job still waiting for the agent to connect is live");
+                for (String jobId : jobIds) {
+                    assertFalse(
+                            SlurmGarbageCollection.shouldCancelOrphan(
+                                    jobId, connecting, Duration.ofMinutes(5), afterTimeout),
+                            "connecting agent job " + jobId + " must not be cancelled");
                 }
             } finally {
                 cloud.gate.countDown();
@@ -220,6 +233,7 @@ class SlurmAgentNameCollisionTest {
     /** Cloud whose launcher records the agent instance {@code launch()} updated. */
     public static final class HoldingCloud extends SlurmCloud {
         final transient CountDownLatch gate = new CountDownLatch(1);
+        final transient CountDownLatch launchesFinished = new CountDownLatch(2);
         final transient ConcurrentMap<String, SlurmAgent> launchedByLaunch = new ConcurrentHashMap<>();
         final transient AtomicInteger nextJobId = new AtomicInteger(1000);
 
@@ -285,6 +299,7 @@ class SlurmAgentNameCollisionTest {
                     operationListener.onOnline(computer, listener);
                 }
             }
+            cloud.launchesFinished.countDown();
         }
     }
 }

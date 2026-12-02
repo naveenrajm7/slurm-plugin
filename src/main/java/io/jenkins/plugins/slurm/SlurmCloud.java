@@ -6,7 +6,6 @@ import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
-import hudson.model.Computer;
 import hudson.model.Descriptor;
 import hudson.model.Item;
 import hudson.model.Job;
@@ -20,7 +19,10 @@ import hudson.slaves.NodeProvisioner.PlannedNode;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import hudson.util.Secret;
+import io.jenkins.plugins.slurm.client.ApiException;
+import io.jenkins.plugins.slurm.client.SlurmApiVersion;
 import io.jenkins.plugins.slurm.client.SlurmClient;
+import io.jenkins.plugins.slurm.client.SlurmJobStatus;
 import io.jenkins.plugins.slurm.client.SlurmPingInfo;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -72,6 +74,13 @@ public class SlurmCloud extends AbstractCloudImpl {
     private final int maxAgents;
     private final int agentTimeoutMinutes;
     private String jenkinsUrl; // Optional - if not set, will auto-detect
+
+    /**
+     * Slurm REST API version to use, as a path segment such as {@code v0.0.44}. Null means the
+     * client picks the newest supported version the server answers on.
+     */
+    private String apiVersion;
+
     private List<SlurmJobTemplate> jobTemplates;
     private boolean usageRestricted = false;
     private AgentLaunchConfig agent;
@@ -153,6 +162,42 @@ public class SlurmCloud extends AbstractCloudImpl {
     @DataBoundSetter
     public void setJenkinsUrl(String jenkinsUrl) {
         this.jenkinsUrl = jenkinsUrl;
+    }
+
+    /**
+     * @return the configured REST API version path segment, or {@code null} for auto-detect
+     */
+    @CheckForNull
+    public String getApiVersion() {
+        return apiVersion;
+    }
+
+    /**
+     * @param apiVersion a supported version such as {@code v0.0.44}; blank selects auto-detect
+     * @throws IllegalArgumentException for a version this plugin does not support
+     */
+    @DataBoundSetter
+    public void setApiVersion(@CheckForNull String apiVersion) {
+        String trimmed = hudson.Util.fixEmptyAndTrim(apiVersion);
+        if (trimmed != null && SlurmApiVersion.fromWireName(trimmed) == null) {
+            throw new IllegalArgumentException("Unsupported Slurm REST API version '" + trimmed + "'. Supported: "
+                    + SlurmApiVersion.supportedWireNames() + ", or leave empty to auto-detect.");
+        }
+        this.apiVersion = trimmed;
+    }
+
+    /**
+     * The configured version as an enum. A saved value this plugin release no longer supports is
+     * treated as auto-detect, so an old configuration still loads and connects.
+     */
+    @CheckForNull
+    SlurmApiVersion getConfiguredApiVersion() {
+        SlurmApiVersion version = SlurmApiVersion.fromWireName(apiVersion);
+        if (version == null && apiVersion != null) {
+            LOGGER.warning("Slurm cloud " + name + ": configured REST API version " + apiVersion
+                    + " is not supported by this plugin release; auto-detecting instead");
+        }
+        return version;
     }
 
     public List<SlurmJobTemplate> getJobTemplates() {
@@ -438,19 +483,22 @@ public class SlurmCloud extends AbstractCloudImpl {
         Set<String> allInProvisioning = InProvisioning.getAllInProvisioning(label);
         LOGGER.log(Level.FINE, "In provisioning for label {0}: {1}", new Object[] {label, allInProvisioning});
 
-        // Calculate how many we actually need to provision
-        // Subtract agents already being provisioned and idle executors already online for this label
-        int availableExecutors = countAvailableExecutorsForLabel(label);
-        int toBeProvisioned = Math.max(0, excessWorkload - allInProvisioning.size() - availableExecutors);
+        // Jenkins core has already subtracted planned and connecting agents (and idle executors)
+        // from excessWorkload before it calls provision(). Subtracting the launching agents here
+        // again would stop submission at half of the queue (issue #71). Instead the demand is
+        // bounded by the queued items no launching agent has claimed yet. Core's connecting term is
+        // a moving average that lags, so excessWorkload alone can still overshoot for a few rounds.
+        int unclaimedItems = JobUtils.countUnclaimedBuildableItems(label);
+        int toBeProvisioned = Math.max(0, Math.min(excessWorkload, unclaimedItems));
 
         LOGGER.info("Slurm Cloud: Provision request for label=" + label + ", excessWorkload="
-                + excessWorkload + ", inProvisioning="
-                + allInProvisioning.size() + ", availableExecutors="
-                + availableExecutors + ", toBeProvisioned="
+                + excessWorkload + ", unclaimedQueueItems="
+                + unclaimedItems + ", inProvisioning="
+                + allInProvisioning.size() + ", toBeProvisioned="
                 + toBeProvisioned);
 
         if (toBeProvisioned <= 0) {
-            LOGGER.fine("Slurm Cloud: Nothing to provision - agents already being provisioned");
+            LOGGER.fine("Slurm Cloud: Nothing to provision - every queued item for the label has an agent");
             return Collections.emptyList();
         }
 
@@ -514,32 +562,6 @@ public class SlurmCloud extends AbstractCloudImpl {
 
         LOGGER.info("Slurm Cloud: Planned " + plannedNodes.size() + " agents");
         return plannedNodes;
-    }
-
-    /**
-     * Counts idle executors on online Slurm agents that already satisfy {@code label}.
-     * Used as a safety net when Jenkins still reports excess workload while an agent is
-     * connected but not yet picked up by the queue.
-     */
-    private int countAvailableExecutorsForLabel(@CheckForNull Label label) {
-        if (label == null) {
-            return 0;
-        }
-        int available = 0;
-        for (Node node : label.getNodes()) {
-            if (!(node instanceof SlurmAgent slurmAgent)) {
-                continue;
-            }
-            if (!name.equals(slurmAgent.getCloudName())) {
-                continue;
-            }
-            Computer computer = node.toComputer();
-            if (computer == null || !computer.isOnline() || computer.isOffline() || !node.isAcceptingTasks()) {
-                continue;
-            }
-            available += computer.countIdle();
-        }
-        return available;
     }
 
     /**
@@ -1018,6 +1040,28 @@ public class SlurmCloud extends AbstractCloudImpl {
         }
     }
 
+    /**
+     * Job state for the reaper. {@code null} means slurmrestd has no record of the job.
+     *
+     * @throws ApiException when the client is missing or the request failed for a reason other
+     *     than a missing job. Callers must not treat that as "the job is gone".
+     */
+    @CheckForNull
+    SlurmJobStatus fetchJobStatus(@NonNull String jobId) throws ApiException {
+        final SlurmClient client;
+        try {
+            client = SlurmClientProvider.createClient(this);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(e);
+        }
+        if (client == null) {
+            throw new ApiException(0, "Slurm client is not available");
+        }
+        return client.getJobStatus(jobId);
+    }
+
     // Template management methods for web UI navigation
 
     /**
@@ -1257,6 +1301,22 @@ public class SlurmCloud extends AbstractCloudImpl {
             }
         }
 
+        /** Auto-detect plus every REST API version this plugin release supports, newest first. */
+        @RequirePOST
+        public ListBoxModel doFillApiVersionItems() {
+            Jenkins.get().checkPermission(Jenkins.MANAGE);
+
+            ListBoxModel items = new ListBoxModel();
+            items.add("Auto-detect (newest version the server serves)", "");
+            for (SlurmApiVersion version : SlurmApiVersion.newestFirst()) {
+                items.add(
+                        version.getWireName() + " (Slurm " + version.getAddedIn() + " and later, removed in "
+                                + version.getRemovedIn() + ")",
+                        version.getWireName());
+            }
+            return items;
+        }
+
         public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item) {
             StandardListBoxModel result = new StandardListBoxModel();
             if (item == null) {
@@ -1281,11 +1341,19 @@ public class SlurmCloud extends AbstractCloudImpl {
         @RequirePOST
         public FormValidation doTestConnection(
                 @QueryParameter("slurmRestApiUrl") String slurmRestApiUrl,
-                @QueryParameter("credentialsId") String credentialsId) {
+                @QueryParameter("credentialsId") String credentialsId,
+                @QueryParameter("apiVersion") String apiVersion) {
             Jenkins.get().checkPermission(Jenkins.MANAGE);
 
             if (slurmRestApiUrl == null || slurmRestApiUrl.trim().isEmpty()) {
                 return FormValidation.error("Slurm REST API URL is required");
+            }
+
+            String requestedVersion = hudson.Util.fixEmptyAndTrim(apiVersion);
+            SlurmApiVersion configuredVersion = SlurmApiVersion.fromWireName(requestedVersion);
+            if (requestedVersion != null && configuredVersion == null) {
+                return FormValidation.error("Unsupported Slurm REST API version '" + requestedVersion + "'. Supported: "
+                        + SlurmApiVersion.supportedWireNames());
             }
 
             try {
@@ -1296,7 +1364,7 @@ public class SlurmCloud extends AbstractCloudImpl {
                 }
 
                 // Test connection using ping endpoint
-                String pingResult = testSlurmConnection(slurmRestApiUrl, credentialsId);
+                String pingResult = testSlurmConnection(slurmRestApiUrl, credentialsId, configuredVersion);
                 return FormValidation.ok(pingResult);
 
             } catch (java.net.MalformedURLException e) {
@@ -1310,7 +1378,8 @@ public class SlurmCloud extends AbstractCloudImpl {
          * Tests the connection to Slurm REST API using the ping endpoint with OpenAPI client.
          * Validates both REST API connectivity and JWT token authentication.
          */
-        private String testSlurmConnection(String apiUrl, String credentialsId) throws Exception {
+        private String testSlurmConnection(
+                String apiUrl, String credentialsId, @CheckForNull SlurmApiVersion configuredVersion) throws Exception {
             // Normalize API URL - ensure it doesn't end with slash
             String baseUrl = apiUrl.replaceAll("/+$", "");
 
@@ -1323,14 +1392,28 @@ public class SlurmCloud extends AbstractCloudImpl {
             }
 
             try {
-                SlurmClient client = new SlurmClient(baseUrl, authToken);
+                SlurmClient client = new SlurmClient(baseUrl, authToken, configuredVersion);
+
+                // Resolve the REST API version first: a server that serves none of the supported
+                // versions, or a rejected token, is reported with its own message.
+                SlurmApiVersion version;
+                try {
+                    version = client.getApiVersion();
+                } catch (ApiException e) {
+                    if (e.getCode() == 401 || e.getCode() == 403) {
+                        throw new Exception("slurmrestd rejected the token (HTTP " + e.getCode()
+                                + "). Please verify your JWT token credentials.");
+                    }
+                    throw e;
+                }
 
                 // Test ping and get detailed controller information
                 SlurmPingInfo slurmInfo = client.getSlurmInfo();
 
                 if (slurmInfo == null) {
-                    throw new Exception(
-                            "Ping failed - no response from Slurm REST API. Check if slurmrestd is running.");
+                    throw new Exception("Ping failed - no response from Slurm REST API on " + version
+                            + ". Check if slurmrestd is running"
+                            + (configuredVersion != null ? " and serves that API version." : "."));
                 }
 
                 // Check if controller is actually responding
@@ -1397,6 +1480,14 @@ public class SlurmCloud extends AbstractCloudImpl {
                             .append("\n");
                 }
 
+                statusMsg
+                        .append("REST API version: ")
+                        .append(version)
+                        .append(configuredVersion != null ? " (configured" : " (auto-detected")
+                        .append("; Slurm stops serving it in ")
+                        .append(version.getRemovedIn())
+                        .append(")\n");
+
                 statusMsg.append("\nAPI URL: ").append(baseUrl);
                 statusMsg.append("\nAuthentication: ✓ Valid JWT token");
 
@@ -1407,9 +1498,12 @@ public class SlurmCloud extends AbstractCloudImpl {
                 LOGGER.warning("Slurm connection test failed: " + e.getMessage());
 
                 // Re-throw with better context if not already formatted
-                if (e.getMessage().contains("controller is not responding")
-                        || e.getMessage().contains("no response from Slurm REST API")
-                        || e.getMessage().contains("No authentication token")) {
+                if (e.getMessage() != null
+                        && (e.getMessage().contains("controller is not responding")
+                                || e.getMessage().contains("no response from Slurm REST API")
+                                || e.getMessage().contains("No authentication token")
+                                || e.getMessage().contains("rejected the token")
+                                || e.getMessage().contains("serves none of the REST API versions"))) {
                     throw e;
                 }
 

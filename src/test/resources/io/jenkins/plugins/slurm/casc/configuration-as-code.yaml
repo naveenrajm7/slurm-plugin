@@ -4,6 +4,7 @@ jenkins:
         name: "slurm-casc-roundtrip"
         slurmRestApiUrl: "http://slurm-controller:6820"
         credentialsId: "slurm-jwt"
+        apiVersion: "v0.0.44"
         defaultPartition: "compute"
         maxAgents: 20
         agentTimeoutMinutes: 5
@@ -20,6 +21,7 @@ jenkins:
             cpusPerTask: 4
             memoryPerNode: 8192
             timeLimit: 120
+            timeMinimum: 90
             instanceCap: 10
             idleMinutes: 3
             runOnce: true
