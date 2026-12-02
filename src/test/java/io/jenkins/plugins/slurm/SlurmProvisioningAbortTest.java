@@ -156,7 +156,8 @@ class SlurmProvisioningAbortTest {
         assertTrue(log.contains("[Slurm] No queued build is waiting for agent abort-agent"), log);
         assertFalse(log.contains("Agent provisioning interrupted"), log);
         assertTrue(log.contains("Canceled Slurm job: 68298173"), log);
-        assertEquals(failed + 1, SlurmMetrics.count(SlurmMetricNames.LAUNCH_FAILED));
+        assertEquals(
+                failed, SlurmMetrics.count(SlurmMetricNames.LAUNCH_FAILED), "a spare agent is not a launch failure");
         assertEquals(cancelled + 1, SlurmMetrics.count(SlurmMetricNames.JOBS_CANCELLED));
         SlurmTestHelper.awaitLaunchThreadsSettled(j.jenkins);
     }

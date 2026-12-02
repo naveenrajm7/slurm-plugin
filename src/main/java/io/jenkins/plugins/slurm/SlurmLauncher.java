@@ -1233,6 +1233,8 @@ public class SlurmLauncher extends JNLPLauncher {
             listener.getLogger().println("[Slurm] " + message);
         }
         SlurmCloudStats.attachLaunchingOk(agent, message);
+        // A spare agent never connected and is not a launch failure: it is a cancel only.
+        SlurmMetrics.discard(jobId);
 
         ProvisioningOwnerGoneException failure = new ProvisioningOwnerGoneException(message);
         setProblem(failure);
@@ -1240,6 +1242,7 @@ public class SlurmLauncher extends JNLPLauncher {
 
         if (jobId != null && cloud != null) {
             cloud.cancelJob(jobId, console);
+            SlurmMetrics.jobCancelled(jobId);
             SlurmCloudStats.attachLaunchingOk(agent, "Slurm job " + jobId + " cancelled");
         }
 
