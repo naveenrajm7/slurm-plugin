@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -179,6 +180,73 @@ class SlurmLaunchModeConfigSubmitTest {
         assertEquals(Integer.valueOf(720), saved.getTimeLimit());
         assertEquals(Integer.valueOf(60), saved.getTimeMinimum());
         assertEquals(60, jobFor(saved).getTimeMinimum().getNumber().intValue());
+    }
+
+    @Test
+    void configureCloud_savesEachClusterSelection(JenkinsRule j) throws Exception {
+        j.jenkins.clouds.add(cloud("fed-cloud"));
+
+        // Each save reopens the form, so this also checks which radio the page preselects.
+        assertClusterSelection(j, "NONE", "LIST", "clusterA, clusterB", "clusterA,clusterB");
+        assertClusterSelection(j, "LIST", "ALL", null, "all");
+        assertClusterSelection(j, "ALL", "NONE", null, null);
+        assertClusterSelection(j, "NONE", "NONE", null, null);
+    }
+
+    private static void assertClusterSelection(
+            JenkinsRule j, String shown, String selected, String names, String expected) throws Exception {
+        HtmlPage page = j.createWebClient().goTo("cloud/fed-cloud/configure");
+        HtmlForm form = page.getFormByName("config");
+        for (HtmlRadioButtonInput radio : form.getRadioButtonsByName("clusterSelection")) {
+            assertEquals(shown.equals(radio.getValueAttribute()), radio.isChecked(), radio.getValueAttribute());
+        }
+        HtmlRadioButtonInput radio = selectRadio(form, "clusterSelection", selected);
+        if (names != null) {
+            setNestedField(radio, "clusterNames", names);
+        }
+        submit(j, form);
+
+        SlurmCloud saved = (SlurmCloud) j.jenkins.getCloud("fed-cloud");
+        assertNotNull(saved);
+        assertEquals(expected, saved.getClusters());
+    }
+
+    @Test
+    void configureCloud_rejectsSpecificClustersWithoutNames(JenkinsRule j) throws Exception {
+        SlurmCloud existing = cloud("fed-empty");
+        existing.setClusters("all");
+        j.jenkins.clouds.add(existing);
+
+        HtmlPage page = j.createWebClient().goTo("cloud/fed-empty/configure");
+        HtmlForm form = page.getFormByName("config");
+        selectRadio(form, "clusterSelection", "LIST");
+
+        assertThrows(FailingHttpStatusCodeException.class, () -> j.submit(form));
+        assertEquals("all", ((SlurmCloud) j.jenkins.getCloud("fed-empty")).getClusters());
+    }
+
+    @Test
+    void configureTemplate_savesAndRejectsClusters(JenkinsRule j) throws Exception {
+        SlurmCloud owner = cloud("fed-template-cloud");
+        j.jenkins.clouds.add(owner);
+        SlurmJobTemplate template = template(owner, "fed");
+
+        submitClusters(j, "clusterB");
+        assertEquals("clusterB", template.getClusters());
+
+        assertThrows(FailingHttpStatusCodeException.class, () -> submitClusters(j, "all,clusterB"));
+        assertEquals("clusterB", template.getClusters());
+
+        submitClusters(j, "");
+        assertNull(template.getClusters());
+    }
+
+    private static void submitClusters(JenkinsRule j, String clusters) throws Exception {
+        HtmlPage page = j.createWebClient().goTo("cloud/fed-template-cloud/template/fed/");
+        HtmlForm form = page.getFormByName("config");
+        fillEmptyNumbers(form);
+        input(form, "clusters").setValue(clusters);
+        j.submit(form);
     }
 
     private static JobDescMsg jobFor(SlurmJobTemplate template) {

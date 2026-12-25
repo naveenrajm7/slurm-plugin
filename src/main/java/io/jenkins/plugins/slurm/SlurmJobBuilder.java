@@ -236,6 +236,11 @@ public class SlurmJobBuilder {
         applyOptionalString(jobDesc::setComment, template.getComment());
         applyOptionalString(jobDesc::setPrefer, template.getPrefer());
         applyOptionalString(jobDesc::setReservation, template.getReservation());
+        String clusters = template.getClusters();
+        if (clusters == null && cloud != null) {
+            clusters = cloud.getClusters();
+        }
+        applyOptionalString(jobDesc::setClusters, clusters);
         applyOptionalString(jobDesc::setNetwork, template.getNetwork());
         applyOptionalString(jobDesc::setNodes, template.getNodes());
         applyOptionalString(jobDesc::setTresPerSocket, template.getTresPerSocket());
@@ -616,9 +621,7 @@ public class SlurmJobBuilder {
         }
         script.append("mkdir -p ").append(shellQuote(workdir)).append('\n');
 
-        int cpus = template.getCpusPerTask() == null || template.getCpusPerTask() < 1
-                ? 1
-                : template.getCpusPerTask();
+        int cpus = template.getCpusPerTask() == null || template.getCpusPerTask() < 1 ? 1 : template.getCpusPerTask();
         List<String> args = new ArrayList<>();
         args.add("srun");
         args.add("-N1");
@@ -673,7 +676,9 @@ public class SlurmJobBuilder {
         guest.append("mkdir -p \"$work\"\n");
         guest.append("java_bin=").append(shellQuote(vmocs.getJavaPath())).append('\n');
         if (vmocs.hasPreinstalledJar()) {
-            guest.append("agent_jar=").append(shellQuote(vmocs.getJarPath().trim())).append('\n');
+            guest.append("agent_jar=")
+                    .append(shellQuote(vmocs.getJarPath().trim()))
+                    .append('\n');
         } else {
             guest.append("agent_jar=\"$work/agent.jar\"\n");
             guest.append("if [ ! -f \"$agent_jar\" ]; then\n");
@@ -780,8 +785,7 @@ public class SlurmJobBuilder {
         return usesPerAgentWorkspace(null, template);
     }
 
-    public static boolean usesPerAgentWorkspace(
-            @CheckForNull SlurmCloud cloud, @NonNull SlurmJobTemplate template) {
+    public static boolean usesPerAgentWorkspace(@CheckForNull SlurmCloud cloud, @NonNull SlurmJobTemplate template) {
         if (!"NATIVE".equals(LaunchDefaults.effectiveMode(cloud, template))) {
             return false;
         }

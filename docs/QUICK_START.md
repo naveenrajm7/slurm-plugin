@@ -80,6 +80,7 @@ pipeline {
 | timeLimit | Integer | Max time in minutes | 240 |
 | timeMinimum | Integer | Optional minimum time in minutes. Empty or 0 is omitted | 60 |
 | tresPerJob | String | GPUs/resources | "gres/gpu:a100:2" |
+| clusters | String | Federation clusters: `all` or a comma-separated list. Empty uses the cloud setting | "clusterA,clusterB" |
 | instanceCap | Integer | Max concurrent agents | 5 |
 | script | String | Custom setup script | "module load cuda" |
 

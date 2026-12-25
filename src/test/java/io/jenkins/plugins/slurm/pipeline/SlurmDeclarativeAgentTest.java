@@ -165,6 +165,18 @@ public class SlurmDeclarativeAgentTest {
         assertEquals("60", args.get("timeMinimum"));
     }
 
+    @Test
+    public void testClustersWithAndWithoutJson() {
+        SlurmDeclarativeAgent agent = new SlurmDeclarativeAgent();
+        assertFalse(agent.getAsArgs().containsKey("clusters"));
+
+        agent.setClusters("clusterA,clusterB");
+        assertEquals("clusterA,clusterB", agent.getAsArgs().get("clusters"));
+
+        agent.setJson("{\"job\": {\"partition\": \"gpu\"}}");
+        assertEquals("clusterA,clusterB", agent.getAsArgs().get("clusters"));
+    }
+
     // Note: testDescriptor removed because it requires pipeline-model-definition runtime dependencies
     // that aren't available in unit test context (WithScriptAllowlist)
 }

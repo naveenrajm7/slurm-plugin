@@ -96,6 +96,46 @@ public class SlurmJobBuilderTest {
     }
 
     @Test
+    public void testClustersFallBackFromTemplateToCloud() {
+        SlurmJobTemplate template = baseTemplate();
+        template.setScript("#!/bin/bash\ntrue\n");
+        SlurmCloud cloud = new SlurmCloud("fed", "http://slurm:6820", "", "compute", 10, 60);
+
+        assertNull(clustersFor(template, null));
+        assertNull(clustersFor(template, cloud));
+
+        cloud.setClusters("all");
+        assertEquals("all", clustersFor(template, cloud));
+
+        template.setClusters("clusterB");
+        assertEquals("clusterB", clustersFor(template, cloud));
+
+        template.setClusters(" ");
+        assertEquals("all", clustersFor(template, cloud));
+    }
+
+    @Test
+    public void testClustersAreNormalizedAndValidated() {
+        SlurmJobTemplate template = baseTemplate();
+
+        template.setClusters(" clusterA, clusterB ,,clusterA");
+        assertEquals("clusterA,clusterB", template.getClusters());
+        template.setClusters("ALL");
+        assertEquals("all", template.getClusters());
+        template.setClusters(" , ");
+        assertNull(template.getClusters());
+
+        assertThrows(IllegalArgumentException.class, () -> template.setClusters("all,clusterA"));
+        assertThrows(IllegalArgumentException.class, () -> template.setClusters("clusterA clusterB"));
+    }
+
+    private static String clustersFor(SlurmJobTemplate template, SlurmCloud cloud) {
+        return new SlurmJobBuilder(template, AGENT_NAME, JENKINS_URL, SECRET, cloud)
+                .build()
+                .getClusters();
+    }
+
+    @Test
     public void testNativeScriptIsolatesWorkspacePerAgent() {
         SlurmJobTemplate template = baseTemplate();
         template.setCurrentWorkingDirectory("/var/jenkins_home/");

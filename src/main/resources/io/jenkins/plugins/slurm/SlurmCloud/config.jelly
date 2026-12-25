@@ -48,6 +48,39 @@
     
   </f:section>
 
+  <f:section title="Federation">
+    <f:description>
+      Which clusters of a Slurm federation may run the jobs, like sbatch --clusters.
+      A template or pipeline can override this. Leave it at &quot;Do not set&quot; for a cluster
+      that is not in a federation.
+    </f:description>
+
+    <f:radioBlock name="clusterSelection" value="NONE"
+                  title="Do not set"
+                  checked="${instance == null || instance.clusterSelection == 'NONE'}">
+      <f:description>
+        Send no cluster list. Slurm applies its own default.
+      </f:description>
+    </f:radioBlock>
+
+    <f:radioBlock name="clusterSelection" value="ALL"
+                  title="All clusters"
+                  checked="${instance != null &amp;&amp; instance.clusterSelection == 'ALL'}">
+      <f:description>
+        Consider every cluster in the federation.
+      </f:description>
+    </f:radioBlock>
+
+    <f:radioBlock name="clusterSelection" value="LIST"
+                  title="Specific clusters"
+                  checked="${instance != null &amp;&amp; instance.clusterSelection == 'LIST'}">
+      <f:entry title="Clusters" field="clusterNames"
+               description="Comma-separated cluster names. Example: clusterA,clusterB">
+        <f:textbox />
+      </f:entry>
+    </f:radioBlock>
+  </f:section>
+
   <f:section title="Default Agent Launch">
     <f:description>
       Launch mode and settings used by templates that select &quot;Use cloud default&quot;.

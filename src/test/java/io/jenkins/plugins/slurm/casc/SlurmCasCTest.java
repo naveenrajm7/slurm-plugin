@@ -32,6 +32,7 @@ class SlurmCasCTest {
         assertEquals("http://slurm-controller:6820", cloud.getSlurmRestApiUrl());
         assertEquals("slurm-jwt", cloud.getCredentialsId());
         assertEquals("v0.0.44", cloud.getApiVersion());
+        assertEquals("clusterA,clusterB", cloud.getClusters());
         assertEquals("compute", cloud.getDefaultPartition());
         assertEquals(20, cloud.getMaxAgents());
         assertEquals(5, cloud.getAgentTimeoutMinutes());
@@ -52,6 +53,7 @@ class SlurmCasCTest {
         assertEquals(Long.valueOf(8192), cpuTemplate.getMemoryPerNode());
         assertEquals(Integer.valueOf(120), cpuTemplate.getTimeLimit());
         assertEquals(Integer.valueOf(90), cpuTemplate.getTimeMinimum());
+        assertEquals("all", cpuTemplate.getClusters());
         assertEquals(10, cpuTemplate.getInstanceCap());
         assertEquals(3, cpuTemplate.getIdleMinutes());
         assertTrue(cpuTemplate.isRunOnce());

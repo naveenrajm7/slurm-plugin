@@ -35,8 +35,7 @@ public class SlurmJobTemplateStepTest {
 
     private static io.jenkins.plugins.slurm.client.model.JobDescMsg jobFor(SlurmJobTemplate template) {
         template.setScript("#!/bin/bash\ntrue\n");
-        return new SlurmJobBuilder(template, "time-min-agent", "http://jenkins:8080/jenkins/", "secret")
-                .build();
+        return new SlurmJobBuilder(template, "time-min-agent", "http://jenkins:8080/jenkins/", "secret").build();
     }
 
     @Test
@@ -169,6 +168,26 @@ public class SlurmJobTemplateStepTest {
 
         assertEquals(Integer.valueOf(0), template.getTimeMinimum());
         assertNull(jobFor(template).getTimeMinimum());
+    }
+
+    @Test
+    public void testClustersPrecedence() {
+        SlurmJobTemplate parent = new SlurmJobTemplate();
+        parent.setName("parent");
+        parent.setClusters("clusterA");
+        SlurmCloud cloud = createTestCloud();
+        cloud.setJobTemplates(java.util.Collections.singletonList(parent));
+
+        SlurmJobTemplateStep step = new SlurmJobTemplateStep();
+        step.setInheritFrom("parent");
+        step.setJson("{\"job\": {\"partition\": \"gpu\"}}");
+        assertEquals("clusterA", step.buildJobTemplate(cloud).getClusters());
+
+        step.setJson("{\"job\": {\"partition\": \"gpu\", \"clusters\": \"clusterB, clusterC\"}}");
+        assertEquals("clusterB,clusterC", step.buildJobTemplate(cloud).getClusters());
+
+        step.setClusters("all");
+        assertEquals("all", step.buildJobTemplate(cloud).getClusters());
     }
 
     @Test

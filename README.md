@@ -152,6 +152,7 @@ Templates can be configured via the Jenkins UI, JCasC YAML, or inline pipeline J
 | `timeLimit` | Wall-clock minutes | `240` |
 | `timeMinimum` | Optional minimum runtime in minutes (`--time-min`). Empty or 0 is omitted. Must be ≤ `timeLimit` | `60` |
 | `tresPerJob` | Generic resources (GPUs, etc.) | `gres/gpu:a100:1` |
+| `clusters` | Federation clusters that may run the job (`--clusters`): `all` or a comma-separated list. Empty uses the cloud setting. See [Federated clusters](#federated-clusters) | `clusterA,clusterB` |
 | `instanceCap` | Max concurrent agents from this template | `5` |
 | `idleMinutes` | Minutes to keep idle agent before terminating | `10` |
 | `nodeUsageMode` | `NORMAL` or `EXCLUSIVE` | `EXCLUSIVE` |
@@ -198,6 +199,27 @@ agent {
   }
 }
 ```
+
+### Federated clusters
+
+On a Slurm federation, `clusters` limits which member clusters may run a job, like `sbatch --clusters`. Set it on the cloud under **Federation** (Do not set, All clusters, or Specific clusters), and override it per template or pipeline:
+
+```groovy
+agent {
+  slurm {
+    cloud 'my-cluster'
+    label 'gpu-build'
+    partition 'gpu'
+    clusters 'clusterA,clusterB' // or 'all'
+  }
+}
+```
+
+In job JSON the field is `"clusters": "clusterA,clusterB"`. In JCasC, set `clusters` on the cloud or on a template. The pipeline property wins, then pipeline JSON, then the template, then the cloud.
+
+- Jobs are still submitted to the cluster behind the REST API URL. It rejects a job that its own partitions and hardware could never run, even when `clusters` names a cluster that could. For hardware only another cluster has, add a cloud with that cluster's REST API URL.
+- Names must match the federation exactly (`scontrol show federation`). Slurm may ignore an unknown name without an error.
+- Every named cluster needs the partition, the account, the agent's Java and JAR or container image, and network access to Jenkins.
 
 See [docs/JSON_CONFIGURATION.md](docs/JSON_CONFIGURATION.md) for the full field reference.
 

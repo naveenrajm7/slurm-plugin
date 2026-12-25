@@ -97,6 +97,11 @@
       <f:textbox/>
     </f:entry>
 
+    <f:entry field="clusters" title="Clusters"
+             description="Federation clusters that may run the job: 'all' or a comma-separated list. Empty uses the cloud setting.">
+      <f:textbox/>
+    </f:entry>
+
     <f:entry field="reservation" title="Reservation" 
              description="Slurm reservation name (optional)">
       <f:textbox/>

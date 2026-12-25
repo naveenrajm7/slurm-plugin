@@ -141,6 +141,9 @@ public class SlurmDeclarativeAgent extends RetryableDeclarativeAgent<SlurmDeclar
     private String reservation; // Reservation name
 
     @CheckForNull
+    private String clusters; // Federation clusters: "all" or a comma-separated list
+
+    @CheckForNull
     private String constraints; // Required features
 
     @CheckForNull
@@ -426,6 +429,16 @@ public class SlurmDeclarativeAgent extends RetryableDeclarativeAgent<SlurmDeclar
     }
 
     @CheckForNull
+    public String getClusters() {
+        return clusters;
+    }
+
+    @DataBoundSetter
+    public void setClusters(String clusters) {
+        this.clusters = Util.fixEmptyAndTrim(clusters);
+    }
+
+    @CheckForNull
     public String getConstraints() {
         return constraints;
     }
@@ -707,8 +720,12 @@ public class SlurmDeclarativeAgent extends RetryableDeclarativeAgent<SlurmDeclar
             argMap.put("inheritFrom", inheritFrom);
         }
 
-        // JSON configuration takes precedence. timeMinimum still applies so a Jenkinsfile can
-        // set --time-min next to a job JSON document.
+        if (!StringUtils.isEmpty(clusters)) {
+            argMap.put("clusters", clusters);
+        }
+
+        // JSON configuration takes precedence. timeMinimum and clusters still apply so a
+        // Jenkinsfile can set --time-min or --clusters next to a job JSON document.
         if (!StringUtils.isEmpty(json)) {
             argMap.put("json", json);
             if (!StringUtils.isEmpty(timeMinimum)) {

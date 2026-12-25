@@ -117,6 +117,9 @@ public class SlurmJobTemplateStep extends Step implements Serializable {
     private String reservation;
 
     @CheckForNull
+    private String clusters;
+
+    @CheckForNull
     private String constraints;
 
     @CheckForNull
@@ -269,6 +272,9 @@ public class SlurmJobTemplateStep extends Step implements Serializable {
         }
         if (!StringUtils.isEmpty(reservation)) {
             template.setReservation(reservation);
+        }
+        if (!StringUtils.isEmpty(clusters)) {
+            template.setClusters(clusters);
         }
         if (!StringUtils.isEmpty(constraints)) {
             template.setConstraints(constraints);
@@ -594,6 +600,9 @@ public class SlurmJobTemplateStep extends Step implements Serializable {
         }
         if (source.getReservation() != null && !source.getReservation().isEmpty()) {
             dest.setReservation(source.getReservation());
+        }
+        if (source.getClusters() != null) {
+            dest.setClusters(source.getClusters());
         }
         if (source.getConstraints() != null && !source.getConstraints().isEmpty()) {
             dest.setConstraints(source.getConstraints());
@@ -936,6 +945,16 @@ public class SlurmJobTemplateStep extends Step implements Serializable {
     @DataBoundSetter
     public void setReservation(String reservation) {
         this.reservation = Util.fixEmpty(reservation);
+    }
+
+    @CheckForNull
+    public String getClusters() {
+        return clusters;
+    }
+
+    @DataBoundSetter
+    public void setClusters(String clusters) {
+        this.clusters = Util.fixEmptyAndTrim(clusters);
     }
 
     @CheckForNull

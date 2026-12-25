@@ -81,6 +81,7 @@ class SlurmApiCompatibilityTest {
                         "comment",
                         "prefer",
                         "reservation",
+                        "clusters",
                         "network",
                         "nodes",
                         "standard_output",
