@@ -150,6 +150,7 @@ Can use simple number (minutes) or REST API struct:
 
 ### Advanced
 - **`reservation`** (string): Reservation name
+- **`clusters`** (string): Federation clusters that may run the job, `all` or a comma-separated list
 - **`tasks_per_node`** (integer): Tasks per node
 - **`ntasks_per_tres`** (integer): Tasks per TRES
 
@@ -293,6 +294,7 @@ The `job` section is **identical** between REST API and plugin!
 | `timeMinimum` | `time_minimum` | object/integer |
 | `workingDir` | `current_working_directory` | string |
 | `gres` | `tres_per_job` | string |
+| `clusters` | `clusters` | string |
 | `tasksPerNode` | `tasks_per_node` | integer |
 | `ntasksPerTres` | `ntasks_per_tres` | integer |
 | `standardOutput` | `standard_output` | string |

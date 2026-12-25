@@ -32,6 +32,9 @@ Issues and items to revisit, discovered during AI-assisted development and valid
   - Verified end-to-end on a real federated cluster: job ID `67561473` (> `MAX_JOB_ID` `0x03FFFFFF`). Old singular `GET /job/{id}` returns `2017 Invalid JobID` (repro); new plural path works, build succeeds, and cancel works — Slurm shows `JobState=CANCELLED`, `squeue` empty, **no leak**. Core fix confirmed.
   - **[MED]** Nuance: the plural `GET /jobs/state/?job_id=<fedId>` returns a record whose `job_state` is empty/absent for a **terminal federated job** (while still in `slurmctld` memory), so `resolveJobState()` falls through to its `PENDING` default. Result: a just-cancelled federated job briefly reports `PENDING` instead of `CANCELLED`/`COMPLETED`, then returns `null` once it ages out. State granularity is effectively exists→`PENDING` vs gone→`null` for federated jobs. Does not affect provisioning (gated by JNLP connect) or cancellation (targets the ID directly), but status display is inaccurate.
   - Possible follow-up: for terminal detection, cross-check via a fuller endpoint (e.g. `GET /jobs/?job_id=` or accounting) or don't default empty `job_state` to `PENDING` once the job was previously seen RUNNING/connected.
+- [ ] **`REVOKED` origin records of federated jobs show as `PENDING`** (issue #73 follow-up) (`SlurmClient.resolveJobState`, `SlurmReaper`)
+  - A job submitted with `clusters=<sibling>` is `["PENDING","REVOKED"]` on the origin. The plugin reads the first state, so the status would stay `PENDING` even while the job runs on the sibling, and `SlurmReaper` would not cancel it as a running job
+  - Seen on Slurm 26.11.1 for a job that had not started. Aborting its build cancelled it. Status and cancel are untested for a job running on a sibling
 - [ ] **Multi-agent-per-node host collisions (native launch)** — see [`docs/NATIVE_LAUNCH_MIGRATION_PLAN.md`](docs/NATIVE_LAUNCH_MIGRATION_PLAN.md) (validated on an 8-GPU node during the native-launch stopgap)
   - Native launch packs N agents on one node; anything bound/locked/written at host-global scope collides (old model was 1 machine = 1 build).
   - **[HIGH]** CK sccache/stunnel fixed localhost ports (`4226` / `127.0.0.1:6379`) collide under CK's `--network=host` → 2nd concurrent CK build dies `Server startup failed: Address in use`. Stopgap: run with `USE_SCCACHE=false`. Proper: unique `SCCACHE_SERVER_PORT` + stunnel `accept` per agent, or drop `--network=host`. MIOpen unaffected (ccache has no daemon). Plugin could expose a per-agent index/unique-port env for workloads to consume.
@@ -42,6 +45,13 @@ Issues and items to revisit, discovered during AI-assisted development and valid
   - **Workaround today:** open the agent **Log** (launch log lists Slurm job ID when RUNNING); on the login node run `squeue -u $USER` or `scontrol show job <id>`; inside the running pipeline use `sh 'hostname'` (build is already on the compute node, but Jenkins UI does not show that hostname)
 
 ## Done
+
+- [x] **Cluster option for federated Slurm (issue #73)** (`feature/issue-73-federated-clusters`)
+  - `clusters` (`all` or a comma-separated list) is sent as `job_desc_msg.clusters`. Precedence: pipeline property, pipeline JSON, template, cloud. Unset sends nothing
+  - Cloud form has Federation radios: Do not set, All clusters, Specific clusters
+  - Limit, checked live: the origin rejects a job it could never run itself, whatever `clusters` says
+  - Run live on a three-cluster federation: Slurm's viable siblings match the cloud, pipeline and JSON values, and those builds succeed on the origin. Aborting a build that waits for a sibling cancels its Slurm job
+  - Not yet run live: a build on a sibling cluster (the test federation did not start sibling jobs)
 
 - [x] **Optional provisioning metrics** (`feature/optional-provisioning-metrics`)
   - Counters and a submit-to-connect timer in the Metrics plugin registry when that plugin is installed

@@ -1,5 +1,6 @@
 package io.jenkins.plugins.slurm;
 
+import hudson.model.Descriptor;
 import java.util.List;
 import net.sf.json.JSONObject;
 
@@ -25,6 +26,41 @@ final class LaunchModeForm {
         // Connection mode is its own radio, outside the launch-mode blocks, and has no nested
         // properties. The form still posts an object when the control is a radioBlock.
         flattenChoice(formData, "agentConnection", List.of());
+    }
+
+    /**
+     * Turns the cloud form's Federation radio, {@code {"value":"LIST","clusterNames":"a,b"}}, into
+     * the {@code clusters} string. A form without the radio is left unchanged.
+     *
+     * @throws IllegalArgumentException when "Specific clusters" has no valid cluster name
+     */
+    static void flattenClusterSelection(JSONObject formData) {
+        if (formData == null || !formData.has("clusterSelection")) {
+            return;
+        }
+        Object raw = formData.remove("clusterSelection");
+        JSONObject choice = raw instanceof JSONObject object ? object : new JSONObject();
+        String selection = raw instanceof JSONObject ? choice.optString("value", "") : String.valueOf(raw);
+        String clusters = "";
+        if ("ALL".equals(selection)) {
+            clusters = FederatedClusters.ALL;
+        } else if ("LIST".equals(selection)) {
+            clusters = FederatedClusters.normalize(choice.optString("clusterNames", ""));
+            if (clusters == null) {
+                throw new IllegalArgumentException(
+                        "Specific clusters is selected but no cluster is named. Enter at least one cluster name.");
+            }
+        }
+        formData.put("clusters", clusters);
+    }
+
+    /** Reports a bad template Clusters value as a form error, before any field has been bound. */
+    static void checkClusters(JSONObject formData) throws Descriptor.FormException {
+        try {
+            FederatedClusters.normalize(formData.optString("clusters", ""));
+        } catch (IllegalArgumentException e) {
+            throw new Descriptor.FormException(e, "clusters");
+        }
     }
 
     private static void flattenChoice(JSONObject formData, String field, List<String> nestedBlocks) {

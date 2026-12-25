@@ -125,6 +125,9 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
     @JsonProperty("reservation")
     private String reservation; // reservation: name of reservation to use
 
+    @JsonProperty("clusters")
+    private String clusters; // clusters: federation members the job may run on; null uses the cloud setting
+
     @JsonProperty("network")
     private String network; // network: network specifications for job
 
@@ -651,6 +654,23 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
     @DataBoundSetter
     public void setReservation(String reservation) {
         this.reservation = reservation != null ? reservation : "";
+    }
+
+    /**
+     * @return {@code all}, a comma-separated list of cluster names, or {@code null} to use the
+     *     cloud setting
+     */
+    @CheckForNull
+    public String getClusters() {
+        return clusters;
+    }
+
+    /**
+     * @throws IllegalArgumentException for a malformed name, or {@code all} mixed with names
+     */
+    @DataBoundSetter
+    public void setClusters(@CheckForNull String clusters) {
+        this.clusters = FederatedClusters.normalize(clusters);
     }
 
     @CheckForNull
@@ -1272,6 +1292,7 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
 
         net.sf.json.JSONObject formData = req.getSubmittedForm();
         LaunchModeForm.flatten(formData);
+        LaunchModeForm.checkClusters(formData);
 
         // Update this template with form data
         req.bindJSON(this, formData);
@@ -1324,6 +1345,15 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
                 return FormValidation.error("Job template name is required");
             }
             return FormValidation.ok();
+        }
+
+        public FormValidation doCheckClusters(@QueryParameter String value) {
+            try {
+                FederatedClusters.normalize(value);
+                return FormValidation.ok();
+            } catch (IllegalArgumentException e) {
+                return FormValidation.error(e.getMessage());
+            }
         }
 
         public FormValidation doCheckCpusPerTask(@QueryParameter String value) {

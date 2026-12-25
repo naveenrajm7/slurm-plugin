@@ -5,6 +5,7 @@ jenkins:
         slurmRestApiUrl: "http://slurm-controller:6820"
         credentialsId: "slurm-jwt"
         apiVersion: "v0.0.44"
+        clusters: "clusterA,clusterB"
         defaultPartition: "compute"
         maxAgents: 20
         agentTimeoutMinutes: 5
@@ -22,6 +23,7 @@ jenkins:
             memoryPerNode: 8192
             timeLimit: 120
             timeMinimum: 90
+            clusters: "all"
             instanceCap: 10
             idleMinutes: 3
             runOnce: true

@@ -81,6 +81,12 @@ public class SlurmCloud extends AbstractCloudImpl {
      */
     private String apiVersion;
 
+    /**
+     * Federation members that jobs may run on: {@code all} or a comma-separated list of names.
+     * Null sends nothing, so Slurm applies its own default.
+     */
+    private String clusters;
+
     private List<SlurmJobTemplate> jobTemplates;
     private boolean usageRestricted = false;
     private AgentLaunchConfig agent;
@@ -198,6 +204,38 @@ public class SlurmCloud extends AbstractCloudImpl {
                     + " is not supported by this plugin release; auto-detecting instead");
         }
         return version;
+    }
+
+    /**
+     * @return {@code all}, a comma-separated list of cluster names, or {@code null} when not set
+     */
+    @CheckForNull
+    public String getClusters() {
+        return clusters;
+    }
+
+    /**
+     * @param clusters {@code all} or a comma-separated list of names; blank means not set
+     * @throws IllegalArgumentException for a malformed name, or {@code all} mixed with names
+     */
+    @DataBoundSetter
+    public void setClusters(@CheckForNull String clusters) {
+        this.clusters = FederatedClusters.normalize(clusters);
+    }
+
+    /** Selected Federation radio on the cloud form: {@code NONE}, {@code ALL} or {@code LIST}. */
+    @NonNull
+    public String getClusterSelection() {
+        if (clusters == null) {
+            return "NONE";
+        }
+        return FederatedClusters.ALL.equals(clusters) ? "ALL" : "LIST";
+    }
+
+    /** Text box value on the cloud form: the named clusters, or null unless names are configured. */
+    @CheckForNull
+    public String getClusterNames() {
+        return "LIST".equals(getClusterSelection()) ? clusters : null;
     }
 
     public List<SlurmJobTemplate> getJobTemplates() {
@@ -1088,6 +1126,7 @@ public class SlurmCloud extends AbstractCloudImpl {
 
         net.sf.json.JSONObject formData = req.getSubmittedForm();
         LaunchModeForm.flatten(formData);
+        LaunchModeForm.checkClusters(formData);
         SlurmJobTemplate template = req.bindJSON(SlurmJobTemplate.class, formData);
         try {
             template.retainSelectedLaunchConfiguration();
@@ -1230,6 +1269,11 @@ public class SlurmCloud extends AbstractCloudImpl {
                 throws FormException {
             // radioBlock posts launchMode as an object. Flatten it before Stapler binds a String.
             LaunchModeForm.flatten(formData);
+            try {
+                LaunchModeForm.flattenClusterSelection(formData);
+            } catch (IllegalArgumentException e) {
+                throw new FormException(e, "clusterNames");
+            }
             SlurmCloud newCloud = (SlurmCloud) super.newInstance(req, formData);
             newCloud.retainSelectedLaunchConfiguration();
             try {
@@ -1298,6 +1342,17 @@ public class SlurmCloud extends AbstractCloudImpl {
                 return FormValidation.ok();
             } catch (NumberFormatException e) {
                 return FormValidation.error("Invalid number");
+            }
+        }
+
+        /** Checks the text box under "Specific clusters", which must name at least one cluster. */
+        public FormValidation doCheckClusterNames(@QueryParameter String value) {
+            try {
+                return FederatedClusters.normalize(value) == null
+                        ? FormValidation.error("Enter at least one cluster name")
+                        : FormValidation.ok();
+            } catch (IllegalArgumentException e) {
+                return FormValidation.error(e.getMessage());
             }
         }
 

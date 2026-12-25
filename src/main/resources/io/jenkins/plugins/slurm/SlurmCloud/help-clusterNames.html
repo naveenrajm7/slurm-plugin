@@ -1,0 +1,18 @@
+<div>
+  Federation members that may run jobs from this cloud, sent to Slurm as <code>clusters</code>
+  (<code>sbatch --clusters</code>).
+  <p>
+    Names must match the federation exactly; <code>scontrol show federation</code> lists them.
+    Slurm may ignore an unknown name without reporting an error, so check the spelling.
+  </p>
+  <p>
+    Jobs are still submitted to the cluster behind the REST API URL. That cluster checks each job
+    against its own partitions and hardware first, and rejects a job it could never run itself,
+    even when another cluster is named here. For hardware that only another cluster has, add a
+    cloud that uses that cluster's own REST API URL.
+  </p>
+  <p>
+    Every named cluster needs the partition, the account, the agent's Java and JAR or container
+    image, and network access to Jenkins.
+  </p>
+</div>
