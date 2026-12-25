@@ -448,6 +448,7 @@ public class SlurmCloud extends AbstractCloudImpl {
     public synchronized boolean removeDynamicTemplateById(@NonNull String id) {
         if (jobTemplates == null) return false;
         LOGGER.fine("Removing dynamic template by id: " + id);
+        SlurmProvisioningBackoff.get().forget(id);
         return jobTemplates.removeIf(t -> id.equals(t.getId()));
     }
 
@@ -538,7 +539,17 @@ public class SlurmCloud extends AbstractCloudImpl {
         for (SlurmJobTemplate jobTemplate : templates) {
             LOGGER.log(Level.FINE, "Template for label \"{0}\": {1}", new Object[] {label, jobTemplate.getName()});
 
-            while (toBeProvisioned > 0) {
+            // After a launch left its build queued, this template pauses, then admits one probe
+            // agent at a time (issue #74). Otherwise every waiting build would submit a job each round.
+            int admitted = SlurmProvisioningBackoff.get().admit(jobTemplate.getId(), System.currentTimeMillis());
+            if (admitted == SlurmProvisioningBackoff.BLOCKED) {
+                LOGGER.log(
+                        Level.FINE, "Template {0} is backing off; not planning agents for it", jobTemplate.getName());
+                continue;
+            }
+            int budget = admitted;
+
+            while (toBeProvisioned > 0 && budget > 0) {
                 SlurmLimitRegistrationResults.Registration registration =
                         limitRegistrationResults.register(jobTemplate, 1);
                 if (registration == null) {
@@ -548,6 +559,10 @@ public class SlurmCloud extends AbstractCloudImpl {
                     PlannedNode plannedNode = createPlannedNode(jobTemplate, label, registration, reservedNames);
                     plannedNodes.add(plannedNode);
                     toBeProvisioned--;
+                    budget--;
+                    if (admitted == SlurmProvisioningBackoff.PROBE_ONLY) {
+                        SlurmProvisioningBackoff.get().probePlanned(jobTemplate.getId(), System.currentTimeMillis());
+                    }
                 } catch (RuntimeException e) {
                     registration.release(this);
                     throw e;

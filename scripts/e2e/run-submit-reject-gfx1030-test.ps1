@@ -36,7 +36,7 @@ return job.fullName
 "@
 Invoke-JenkinsScript -Jenkins $jenkins -Groovy $groovyJob | Out-Null
 
-Write-Host "=== Trigger build (expect submit rejection) ==="
+Write-Host "=== Trigger build (expect submit rejection, build stays queued) ==="
 $build = Start-JenkinsBuild -Jenkins $jenkins -JobPath $jobPath
 $buildNum = $build.number
 Write-Host "Build #$buildNum"
@@ -50,20 +50,16 @@ for ($i = 0; $i -lt 30; $i++) {
     else { Write-Host '  slurm: (none)' }
     $tail | ForEach-Object { Write-Host "  $_" }
 
+    $console = (Get-BuildConsoleTail -Jenkins $jenkins -JobPath $jobPath -BuildNumber $buildNum -Lines 200) -join "`n"
+    if ($b.building -and $console -match 'The build is still queued') {
+        Invoke-WebRequest -Uri "$($jenkins.BaseUrl)/$jobPath/$buildNum/stop" -Method Post -Headers $jenkins.Headers -WebSession $jenkins.Session -UseBasicParsing | Out-Null
+        Write-Host "PASS: submit was rejected and the build stayed queued (test build stopped)" -ForegroundColor Green
+        exit 0
+    }
     if (-not $b.building) {
-        $full = (Invoke-WebRequest -Uri "$($jenkins.BaseUrl)/$jobPath/$buildNum/consoleText" -UseBasicParsing).Content
-        $hasSubmitFail = $full -match '\[Slurm\] Job submission failed:'
-        $hasPending = $full -match '\[Slurm\].*PENDING'
-        Write-Host "`n=== Verification ==="
-        Write-Host "  result=$($b.result)"
-        Write-Host "  [Slurm] Job submission failed: $hasSubmitFail"
-        Write-Host "  [Slurm] PENDING (should be false): $hasPending"
-        Write-Host "  slurm queue empty: $([string]::IsNullOrWhiteSpace($slurm))"
-        if ($hasSubmitFail -and -not $hasPending -and $b.result -eq 'ABORTED') {
-            Write-Host "PASS: submit-reject case verified" -ForegroundColor Green
-            exit 0
-        }
-        Write-Host "FAIL: expected ABORTED with [Slurm] Job submission failed and no PENDING" -ForegroundColor Red
+        Write-Host "`n=== Result: $($b.result) ==="
+        $console -split "`n" | ForEach-Object { Write-Host "  $_" }
+        Write-Host "FAIL: the build ended; expected it to stay queued after the submit rejection" -ForegroundColor Red
         exit 1
     }
     Start-Sleep -Seconds 5

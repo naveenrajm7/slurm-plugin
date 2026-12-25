@@ -209,7 +209,8 @@ public class SlurmJobTemplateStep extends Step implements Serializable {
 
             if (parentTemplate != null) {
                 LOGGER.fine("Inheriting from template: " + parentTemplate.getName());
-                template = parentTemplate; // TODO: Deep copy for safety
+                // Copy, so the changes below and the step's cleanup never touch the saved template.
+                template = parentTemplate.copyForPipeline();
             } else {
                 LOGGER.warning("Could not find template to inherit from: " + inheritFrom);
                 template = new SlurmJobTemplate();
