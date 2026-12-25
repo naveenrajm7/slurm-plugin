@@ -27,8 +27,10 @@ import jenkins.model.JenkinsLocationConfiguration;
  * The agent connects back to Jenkins using JNLP.
  *
  * This launcher follows the Kubernetes plugin pattern:
- * - Retries a transient slurmrestd submit, and does not abort the build when no node was allocated
- * - Fails the claimed build when Slurm rejects the job spec, or after the job was allocated and then broke
+ * - Retries a transient slurmrestd submit. A job that gets no node leaves the build queued and pauses
+ *   the template ({@link SlurmProvisioningBackoff}), because Slurm running out of nodes is not a bad build
+ * - Fails the claimed build only for an invalid job from a pipeline-defined template, or after the job
+ *   ran and then broke. A static template that Slurm rejects stays queued until it is corrected
  * - Actively polls job status while waiting for agent connection
  * - Fails fast if job enters a failed state
  * - Times out with clear error message
@@ -219,6 +221,7 @@ public class SlurmLauncher extends JNLPLauncher {
                         listener.getLogger().println("Submitting job to Slurm...");
                         jobId = submitJobWithRetry(cloud, jobDesc, console, slurmComputer, agent, listener);
                         agent.setSlurmJobId(jobId);
+                        SlurmProvisioningBackoff.get().recordSuccess(agent.getTemplateId());
                         recordSubmittedJob(agent, jobId);
                         SlurmCloudStats.attachLaunchingOk(agent, "Submitted Slurm job " + jobId);
                         LOGGER.info("Slurm job submitted with ID: " + jobId);
@@ -258,9 +261,12 @@ public class SlurmLauncher extends JNLPLauncher {
 
         } catch (Exception e) {
             LOGGER.log(Level.WARNING, "Failed to launch Slurm agent: " + agent.getNodeName(), e);
-            // A real HTTP 4xx is a bad job spec. Retrying it would loop, so fail only the
-            // build this agent claimed. Transient submit errors are not this case.
-            boolean failClaimedBuild = agent.getSlurmJobId() == null && isPermanentSubmitRejection(e);
+            // Only an invalid job from a template written in the pipeline fails the build it
+            // claimed (issue #74). Slurm running out of nodes, a bad static template, and
+            // transient errors all leave the build queued.
+            boolean failClaimedBuild = agent.getSlurmJobId() == null
+                    && SlurmSubmitFailure.classify(e) == SlurmSubmitFailure.Kind.INVALID_JOB
+                    && template.isPipelineDefined();
             cleanupAbandonedLaunch(slurmComputer, agent, cloud, listener, e, failClaimedBuild);
             throw new RuntimeException("Failed to launch Slurm agent", e);
         }
@@ -310,69 +316,26 @@ public class SlurmLauncher extends JNLPLauncher {
     }
 
     /**
-     * A submit that never reached Slurm in a durable way: malformed HTTP, connection loss, or HTTP 5xx.
+     * A submit that Slurm never durably answered: malformed HTTP, connection loss, HTTP 5xx or 405.
      * {@code Invalid status line: "HTTP/0.9 400 BAD REQUEST"} is this case, not a Slurm 400.
+     * Retried within one launch. See {@link SlurmSubmitFailure}.
      */
     static boolean isTransientSubmitFailure(@CheckForNull Throwable error) {
-        if (chainMentionsInvalidStatusLine(error)) {
-            // A bogus status line such as HTTP/0.9 400 is not a Slurm rejection.
-            return true;
-        }
-        for (Throwable current = error; current != null; current = current.getCause()) {
-            if (isConnectionFailure(current)) {
-                return true;
-            }
-            if (current instanceof ApiException api) {
-                int code = api.getCode();
-                if (code == 0 || code >= 500) {
-                    return true;
-                }
-                if (code >= 400 && code < 500) {
-                    return false;
-                }
-            }
-            if (current instanceof IOException && !(current instanceof ApiException)) {
-                return true;
-            }
-        }
-        return false;
+        return SlurmSubmitFailure.classify(error) == SlurmSubmitFailure.Kind.TRANSIENT;
     }
 
     /**
-     * Slurm rejected the job description. Retrying cannot succeed, so the claimed build should fail.
+     * Whether a job that ended in {@code jobState} means the build's node was allocated and then broke.
+     * A job that failed before RUNNING, or that the node never started (NODE_FAIL, BOOT_FAIL), did not
+     * give this build a node, so the build stays queued (issue #74).
      */
-    static boolean isPermanentSubmitRejection(@CheckForNull Throwable error) {
-        if (error == null || isTransientSubmitFailure(error)) {
-            return false;
-        }
-        for (Throwable current = error; current != null; current = current.getCause()) {
-            if (current instanceof ApiException api) {
-                int code = api.getCode();
-                return code >= 400 && code < 500;
-            }
-        }
-        return false;
-    }
-
-    private static boolean chainMentionsInvalidStatusLine(@CheckForNull Throwable error) {
-        for (Throwable current = error; current != null; current = current.getCause()) {
-            String message = current.getMessage();
-            if (message != null && message.contains("Invalid status line")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isConnectionFailure(Throwable error) {
-        String message = error.getMessage();
-        if (message == null) {
-            return false;
-        }
-        String lower = message.toLowerCase(java.util.Locale.ROOT);
-        return lower.contains("connection reset")
-                || lower.contains("connection refused")
-                || lower.contains("broken pipe");
+    static boolean jobStateFailsClaimedBuild(String jobState, boolean jobRunning) {
+        return switch (jobState) {
+            // DEADLINE also ends a job that is still pending.
+            case "FAILED", "DEADLINE" -> jobRunning;
+            case "NODE_FAIL", "BOOT_FAIL" -> false;
+            default -> true;
+        };
     }
 
     /**
@@ -386,8 +349,10 @@ public class SlurmLauncher extends JNLPLauncher {
             TaskListener listener,
             Throwable error,
             boolean cancelClaimedBuild) {
-        String detail = error.getMessage() != null ? error.getMessage() : error.toString();
         boolean submitFailure = agent.getSlurmJobId() == null && !(error instanceof InterruptedException);
+        String detail = submitFailure
+                ? SlurmSubmitFailure.describe(error)
+                : (error.getMessage() != null ? error.getMessage() : error.toString());
         String errorMsg = submitFailure ? "Slurm submit failed: " + detail : detail;
         if (error instanceof InterruptedException) {
             errorMsg = "Launch interrupted: " + detail;
@@ -401,7 +366,11 @@ public class SlurmLauncher extends JNLPLauncher {
         console.error(errorMsg);
         listener.error(errorMsg);
         if (submitFailure && !cancelClaimedBuild) {
-            console.getLogger().println("[Slurm] The build is still queued and will be provisioned again.");
+            long delayMs =
+                    SlurmProvisioningBackoff.get().recordFailure(agent.getTemplateId(), System.currentTimeMillis());
+            console.getLogger()
+                    .println(queuedBuildMessage(
+                            SlurmSubmitFailure.classify(error), templateName(cloud, agent), delayMs));
         }
 
         cancelJobOnFailure(agent, cloud, listener);
@@ -769,7 +738,9 @@ public class SlurmLauncher extends JNLPLauncher {
         if (failClaimedBuild) {
             JobUtils.cancelQueueItemFor(agent, errorMsg);
         } else {
-            console.getLogger().println("[Slurm] The build is still queued and will be provisioned again.");
+            long delayMs =
+                    SlurmProvisioningBackoff.get().recordFailure(agent.getTemplateId(), System.currentTimeMillis());
+            console.getLogger().println(queuedBuildMessage(null, templateName(cloud, agent), delayMs));
         }
         computer.setTemporarilyOffline(true, new OfflineCause.UserCause(null, errorMsg));
         computer.updateProvisioningStatus(new SlurmJobStatus(jobId, jobState, null, null));
@@ -899,7 +870,7 @@ public class SlurmLauncher extends JNLPLauncher {
                                         errorMsg,
                                         listener,
                                         true,
-                                        true,
+                                        jobStateFailsClaimedBuild(jobState, jobRunning),
                                         () -> logProvisioningFailure(console, jobId, jobState, template));
                             }
 
@@ -1267,6 +1238,33 @@ public class SlurmLauncher extends JNLPLauncher {
             return "No queued build is waiting for agent " + agent.getNodeName() + "; cancelling Slurm job " + jobId;
         }
         return "No queued build is waiting for agent " + agent.getNodeName() + "; no Slurm job was submitted";
+    }
+
+    /**
+     * Console line for a launch that left the build queued: why no node was secured, and when this
+     * template is tried again. {@code kind} is null when a submitted job did not give a node.
+     */
+    static String queuedBuildMessage(@CheckForNull SlurmSubmitFailure.Kind kind, String templateName, long delayMs) {
+        long seconds = Math.max(1L, (delayMs + 999L) / 1000L);
+        String cause;
+        if (kind == null) {
+            cause = "The Slurm job did not give this build a node.";
+        } else {
+            cause = switch (kind) {
+                case NO_NODE -> "No node was allocated for this build: Slurm cannot place the job right now.";
+                case INVALID_JOB ->
+                    "Slurm rejected the job for template '" + templateName
+                            + "'. The build stays queued until the template is corrected in the cloud configuration.";
+                default -> "No node was allocated for this build.";
+            };
+        }
+        return "[Slurm] " + cause + " The build is still queued. Template '" + templateName
+                + "' will be tried again in " + seconds + "s.";
+    }
+
+    private static String templateName(@CheckForNull SlurmCloud cloud, SlurmAgent agent) {
+        SlurmJobTemplate template = cloud != null ? cloud.getTemplateById(agent.getTemplateId()) : null;
+        return template != null ? template.getName() : agent.getTemplateId();
     }
 
     private static String finishedBeforeConnectMessage(SlurmAgent agent) {
