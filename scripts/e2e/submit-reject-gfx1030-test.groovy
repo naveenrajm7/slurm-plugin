@@ -1,4 +1,4 @@
-// E2e: gfx1030 on jenkins-e2e partition — Slurm rejects at submit (no job ID).
+// E2e: gfx1030 on jenkins-e2e partition — Slurm rejects at submit (no job ID) and the build stays queued.
 pipeline {
     agent none
     stages {

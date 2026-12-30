@@ -48,7 +48,7 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
     private static final Logger LOGGER = Logger.getLogger(SlurmJobTemplate.class.getName());
 
     // Template metadata (not part of Slurm job submission)
-    private final String id;
+    private String id; // Not final: an inherited pipeline template gets its own ID (copyForPipeline)
     private String name;
     private String label;
     private Node.Mode nodeUsageMode;
@@ -235,6 +235,13 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
 
     // Pipeline build context (transient - not persisted)
     private transient TaskListener listener; // Build's TaskListener for pipeline error reporting
+
+    /**
+     * True for a template written in the Jenkinsfile ({@code slurmJobTemplate} or declarative
+     * {@code agent slurm}). Only these may fail their build on an invalid job (issue #74). Transient:
+     * a pipeline template does not survive a restart anyway.
+     */
+    private transient boolean pipelineDefined;
 
     @DataBoundConstructor
     public SlurmJobTemplate() {
@@ -1118,6 +1125,31 @@ public class SlurmJobTemplate extends AbstractDescribableImpl<SlurmJobTemplate> 
 
     public void setListener(TaskListener listener) {
         this.listener = listener;
+    }
+
+    /** True when this template was written in the pipeline rather than saved in the cloud configuration. */
+    public boolean isPipelineDefined() {
+        return pipelineDefined;
+    }
+
+    public void markPipelineDefined() {
+        this.pipelineDefined = true;
+    }
+
+    /**
+     * Copies a saved template for one pipeline step that inherits from it.
+     *
+     * <p>The step changes the copy (listener, cap, flags), so the saved template is not touched.
+     * The copy gets its own ID, so removing the step's temporary template does not remove the saved
+     * one with it.
+     */
+    @NonNull
+    public SlurmJobTemplate copyForPipeline() {
+        SlurmJobTemplate copy = (SlurmJobTemplate) Jenkins.XSTREAM2.fromXML(Jenkins.XSTREAM2.toXML(this));
+        copy.id = UUID.randomUUID().toString();
+        copy.pipelineDefined = false;
+        copy.listener = null;
+        return copy;
     }
 
     // ====================

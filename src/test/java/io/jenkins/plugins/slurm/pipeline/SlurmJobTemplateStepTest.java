@@ -35,8 +35,7 @@ public class SlurmJobTemplateStepTest {
 
     private static io.jenkins.plugins.slurm.client.model.JobDescMsg jobFor(SlurmJobTemplate template) {
         template.setScript("#!/bin/bash\ntrue\n");
-        return new SlurmJobBuilder(template, "time-min-agent", "http://jenkins:8080/jenkins/", "secret")
-                .build();
+        return new SlurmJobBuilder(template, "time-min-agent", "http://jenkins:8080/jenkins/", "secret").build();
     }
 
     @Test
@@ -390,5 +389,33 @@ public class SlurmJobTemplateStepTest {
         assertNotNull(template);
         assertEquals("gpu", template.getPartition()); // Inherited
         assertEquals(Integer.valueOf(16), template.getCpusPerTask()); // Overridden
+    }
+
+    @Test
+    void inheritFrom_copiesTheSavedTemplate_soTheSavedOneIsUntouched() {
+        SlurmJobTemplate parent = new SlurmJobTemplate();
+        parent.setName("parent");
+        parent.setPartition("gpu");
+        parent.setCpusPerTask(8);
+        int savedCap = parent.getInstanceCap();
+        SlurmCloud cloud = createTestCloud();
+        cloud.setJobTemplates(java.util.Collections.singletonList(parent));
+
+        SlurmJobTemplateStep step = new SlurmJobTemplateStep();
+        step.setInheritFrom("parent");
+        step.setCpus(16);
+
+        SlurmJobTemplate template = step.buildJobTemplate(cloud);
+
+        assertFalse(template == parent, "the step must work on a copy");
+        assertFalse(
+                parent.getId().equals(template.getId()),
+                "removing the step's temporary template must not remove the saved one");
+        assertEquals(Integer.valueOf(8), parent.getCpusPerTask(), "saved template keeps its cpus");
+        assertEquals(savedCap, parent.getInstanceCap(), "the step's instance cap must not reach the saved template");
+        assertEquals(Integer.valueOf(16), template.getCpusPerTask());
+        assertEquals("gpu", template.getPartition());
+        assertFalse(template.isPipelineDefined(), "the step execution marks pipeline templates, not buildJobTemplate");
+        assertNotNull(cloud.getTemplateById(parent.getId()));
     }
 }

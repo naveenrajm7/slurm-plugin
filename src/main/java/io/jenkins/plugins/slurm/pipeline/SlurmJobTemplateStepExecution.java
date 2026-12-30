@@ -74,6 +74,7 @@ public class SlurmJobTemplateStepExecution extends StepExecution implements Seri
         }
 
         template.setListener(stepListener);
+        template.markPipelineDefined();
 
         // Temporarily add template to cloud if it has a label
         // This allows the cloud to provision agents based on this template

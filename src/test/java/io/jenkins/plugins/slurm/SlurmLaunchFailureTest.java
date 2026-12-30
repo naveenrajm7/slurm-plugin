@@ -13,12 +13,14 @@ import hudson.model.Node;
 import hudson.model.Queue;
 import hudson.model.Result;
 import hudson.model.TaskListener;
+import hudson.slaves.NodeProvisioner.PlannedNode;
 import hudson.slaves.SlaveComputer;
 import io.jenkins.plugins.slurm.client.ApiException;
 import io.jenkins.plugins.slurm.client.SlurmJobStatus;
 import io.jenkins.plugins.slurm.client.model.JobDescMsg;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,6 +39,14 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
  */
 @WithJenkins
 class SlurmLaunchFailureTest {
+
+    /** slurmrestd body for error 2014: no node configuration is available right now. */
+    private static final String NO_NODE =
+            "{\"errors\":[{\"error_number\":2014,\"error\":\"Requested node configuration is not available\"}]}";
+
+    /** slurmrestd body for error 2045, which slurmrestd returns as HTTP 500 (issue #63). */
+    private static final String INVALID_ACCOUNT =
+            "{\"errors\":[{\"error_number\":2045,\"error\":\"Invalid account or account/partition combination\"}]}";
 
     @Test
     void transientSubmit_retriesAndLeavesBothBuildsQueued(JenkinsRule j) throws Exception {
@@ -93,7 +103,8 @@ class SlurmLaunchFailureTest {
             assertNotNull(computer);
             assertThrows(RuntimeException.class, () -> launcher.launch(computer, TaskListener.NULL));
 
-            assertNull(j.jenkins.getNode(agent.getNodeName()), "terminate-then-save must not leave the agent registered");
+            assertNull(
+                    j.jenkins.getNode(agent.getNodeName()), "terminate-then-save must not leave the agent registered");
             assertFalse(limits.isTemplateAtCapacity(cloud, template));
             assertEquals(0, limits.getTemplateCount(template.getId()));
             assertFalse(launcher.isLaunchSupported());
@@ -154,8 +165,9 @@ class SlurmLaunchFailureTest {
     }
 
     @Test
-    void permanentSubmitRejection_cancelsOnlyTheClaimedBuild(JenkinsRule j) throws Exception {
+    void invalidJob_inPipelineTemplate_cancelsOnlyTheClaimedBuild(JenkinsRule j) throws Exception {
         RecordingCloud cloud = cloud(j, "reject-cloud");
+        cloud.getTemplateById(cloud.templateId).markPipelineDefined();
         cloud.submitFailure = new ApiException(400, "Invalid partition name");
         WaitingBuilds waiting = waitingBuilds(j);
         long failed = SlurmMetrics.count(SlurmMetricNames.LAUNCH_FAILED);
@@ -168,7 +180,7 @@ class SlurmLaunchFailureTest {
             agent.toComputer().connect(false);
 
             awaitNodeGone(j, agent.getNodeName());
-            assertTrue(cloud.submits.get() == 1, "a real HTTP 4xx must not be retried, submits=" + cloud.submits.get());
+            assertTrue(cloud.submits.get() == 1, "an invalid job must not be retried, submits=" + cloud.submits.get());
             assertFalse(isStillQueued(waiting.ownerA), "the claimed build should fail");
             assertTrue(isStillQueued(waiting.ownerB), "the other build must keep waiting");
             assertNotNull(launcher.getProblem());
@@ -180,6 +192,165 @@ class SlurmLaunchFailureTest {
             assertEquals(submitted, SlurmMetrics.count(SlurmMetricNames.JOBS_SUBMITTED));
         } finally {
             waiting.close(j);
+        }
+    }
+
+    @Test
+    void invalidJob_inStaticTemplate_leavesBothBuildsQueued(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "static-reject-cloud");
+        cloud.submitFailure = new ApiException(400, "Invalid partition name");
+        WaitingBuilds waiting = waitingBuilds(j);
+        try {
+            SlurmLauncher launcher = fastLauncher();
+            SlurmAgent agent = agent(cloud, "static-reject-agent", launcher);
+            agent.trackProvisioningOwner(waiting.ownerA);
+            j.jenkins.addNode(agent);
+            agent.toComputer().connect(false);
+
+            awaitNodeGone(j, agent.getNodeName());
+            assertEquals(1, cloud.submits.get(), "a rejected static template is not retried");
+            assertTrue(isStillQueued(waiting.ownerA), "a bad static template must not fail the build");
+            assertTrue(isStillQueued(waiting.ownerB));
+            assertTrue(cloud.cancelled.isEmpty());
+            assertTrue(launcher.getProblem().getMessage().contains("Invalid partition name"));
+            assertEquals(
+                    SlurmProvisioningBackoff.BLOCKED,
+                    SlurmProvisioningBackoff.get().admit(cloud.templateId, System.currentTimeMillis()));
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+            waiting.close(j);
+        }
+    }
+
+    @Test
+    void noNode2014_inPipelineTemplate_leavesBuildsQueuedAndIsNotRetried(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "no-node-cloud");
+        cloud.getTemplateById(cloud.templateId).markPipelineDefined();
+        cloud.submitFailure = new ApiException(422, "Requested node configuration is not available", null, NO_NODE);
+        WaitingBuilds waiting = waitingBuilds(j);
+        try {
+            SlurmLauncher launcher = fastLauncher();
+            SlurmAgent agent = agent(cloud, "no-node-agent", launcher);
+            agent.trackProvisioningOwner(waiting.ownerA);
+            j.jenkins.addNode(agent);
+            agent.toComputer().connect(false);
+
+            awaitNodeGone(j, agent.getNodeName());
+            assertEquals(1, cloud.submits.get(), "error 2014 is not retried within one launch");
+            assertTrue(isStillQueued(waiting.ownerA), "no node available must not fail the build");
+            assertTrue(isStillQueued(waiting.ownerB));
+            assertTrue(cloud.cancelled.isEmpty());
+            assertTrue(launcher.getProblem().getMessage().contains("(Slurm error 2014)"));
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+            waiting.close(j);
+        }
+    }
+
+    @Test
+    void invalidAccount2045_inPipelineTemplate_cancelsClaimedBuildEvenWhenHttp500(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "account-cloud");
+        cloud.getTemplateById(cloud.templateId).markPipelineDefined();
+        cloud.submitFailure = new ApiException(500, "Invalid account", null, INVALID_ACCOUNT);
+        WaitingBuilds waiting = waitingBuilds(j);
+        try {
+            SlurmLauncher launcher = fastLauncher();
+            SlurmAgent agent = agent(cloud, "account-agent", launcher);
+            agent.trackProvisioningOwner(waiting.ownerA);
+            j.jenkins.addNode(agent);
+            agent.toComputer().connect(false);
+
+            awaitNodeGone(j, agent.getNodeName());
+            assertEquals(1, cloud.submits.get(), "a permanent Slurm error is not retried");
+            assertFalse(isStillQueued(waiting.ownerA), "an invalid account in the pipeline should fail the build");
+            assertTrue(isStillQueued(waiting.ownerB));
+            assertTrue(launcher.getProblem().getMessage().contains("(Slurm error 2045)"));
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+            waiting.close(j);
+        }
+    }
+
+    @Test
+    void http405_isRetriedThenLeavesBuildsQueued(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "method-cloud");
+        cloud.submitFailure = new ApiException(405, "Invalid HTTP method");
+        WaitingBuilds waiting = waitingBuilds(j);
+        try {
+            SlurmLauncher launcher = fastLauncher();
+            SlurmAgent agent = agent(cloud, "method-agent", launcher);
+            agent.trackProvisioningOwner(waiting.ownerA);
+            j.jenkins.addNode(agent);
+            agent.toComputer().connect(false);
+
+            awaitNodeGone(j, agent.getNodeName());
+            assertEquals(SlurmLauncher.SUBMIT_ATTEMPTS, cloud.submits.get(), "405 is retried within one launch");
+            assertTrue(isStillQueued(waiting.ownerA), "a transient 405 must not fail the build");
+            assertTrue(isStillQueued(waiting.ownerB));
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+            waiting.close(j);
+        }
+    }
+
+    @Test
+    void failedBeforeRunning_leavesBuildQueuedAndCancelsTheJob(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "prerun-cloud");
+        cloud.jobId = "424202";
+        WaitingBuilds waiting = waitingBuilds(j);
+        try {
+            SlurmLauncher launcher = fastLauncher();
+            launcher.agentTimeoutOverrideMs = 30_000L;
+            launcher.jobStatusSource = jobId -> new SlurmJobStatus(jobId, "FAILED", "NonZeroExitCode", "nid1");
+            SlurmAgent agent = agent(cloud, "prerun-agent", launcher);
+            agent.trackProvisioningOwner(waiting.ownerA);
+            j.jenkins.addNode(agent);
+            agent.toComputer().connect(false);
+
+            awaitNodeGone(j, agent.getNodeName());
+            assertTrue(cloud.cancelled.contains("424202"), "cancelled=" + cloud.cancelled);
+            assertTrue(isStillQueued(waiting.ownerA), "a job that failed before RUNNING gave no node");
+            assertTrue(isStillQueued(waiting.ownerB));
+            assertTrue(launcher.getProblem().getMessage().contains("FAILED"));
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+            waiting.close(j);
+        }
+    }
+
+    @Test
+    void backingOffTemplate_isNotPlannedAgainUntilTheWindowEnds(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "backoff-cloud");
+        SlurmProvisioningBackoff.get().recordFailure(cloud.templateId, System.currentTimeMillis());
+        try {
+            SlurmTestHelper.queueItems(j.jenkins, "not-a-queue-label", 2);
+
+            Collection<PlannedNode> planned =
+                    SlurmTestHelper.provisionAndAwait(cloud, j.jenkins, "not-a-queue-label", 2);
+
+            assertTrue(planned.isEmpty(), "a template in backoff must not plan agents, planned=" + planned.size());
+            assertEquals(0, cloud.submits.get());
+        } finally {
+            SlurmProvisioningBackoff.get().forget(cloud.templateId);
+        }
+    }
+
+    @Test
+    void probe_isNotLostWhenTheTemplateIsAtItsCap(JenkinsRule j) throws Exception {
+        RecordingCloud cloud = cloud(j, "probe-cap-cloud");
+        cloud.getTemplateById(cloud.templateId).setInstanceCap(1);
+        j.jenkins.addNode(SlurmTestHelper.createStaticAgent("holds-the-cap", cloud.name, cloud.templateId));
+        SlurmProvisioningBackoff backoff = SlurmProvisioningBackoff.get();
+        backoff.recordFailure(
+                cloud.templateId, System.currentTimeMillis() - 2 * SlurmProvisioningBackoff.INITIAL_DELAY_MS);
+        try {
+            SlurmTestHelper.queueItems(j.jenkins, "not-a-queue-label", 1);
+            assertTrue(SlurmTestHelper.provisionAndAwait(cloud, j.jenkins, "not-a-queue-label", 1)
+                    .isEmpty());
+            assertEquals(
+                    SlurmProvisioningBackoff.PROBE_ONLY, backoff.admit(cloud.templateId, System.currentTimeMillis()));
+        } finally {
+            backoff.forget(cloud.templateId);
         }
     }
 
