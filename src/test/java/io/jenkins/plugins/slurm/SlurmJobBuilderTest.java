@@ -8,9 +8,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.jenkins.plugins.slurm.client.model.JobDescMsg;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tests for {@link SlurmJobBuilder} script generation.
@@ -64,11 +73,125 @@ public class SlurmJobBuilderTest {
 
         String script = buildScript(template);
 
-        assertTrue(script.contains("AGENT_JAR='/tmp/jenkins/agent.jar'"));
-        assertTrue(script.contains("jnlpJars/agent.jar"));
-        assertTrue(script.contains("java -jar"));
-        assertTrue(script.contains("$AGENT_JAR"));
+        assertTrue(script.contains("AGENT_JAR=\"$JENKINS_AGENT_ROOT/agent.jar\"\n"));
+        assertFalse(script.contains("/tmp/jenkins/agent.jar"));
+        assertFalse(script.contains("if [ ! -f"));
+        assertTrue(script.contains("curl -fsSL -o \"$AGENT_JAR\" "));
+        assertTrue(script.contains("--speed-time 30 \"" + JENKINS_URL + "jnlpJars/agent.jar\""));
+        assertTrue(script.contains("wget -q -O \"$AGENT_JAR\" -T 30 \"" + JENKINS_URL + "jnlpJars/agent.jar\""));
+        assertTrue(script.contains("java -jar \"$AGENT_JAR\""));
         assertTrue(script.contains("-workDir \"$JENKINS_AGENT_ROOT\""));
+    }
+
+    /** Runs the generated script with stub {@code curl} and {@code srun} commands. */
+    @Nested
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "runs the generated bash script")
+    class DownloadJarExecutionTest {
+
+        @TempDir
+        Path temp;
+
+        private Path bin;
+        private Path workdir;
+
+        @BeforeEach
+        void createDirectories() throws IOException {
+            bin = Files.createDirectory(temp.resolve("bin"));
+            workdir = Files.createDirectory(temp.resolve("work"));
+            // Succeeds only when the jar passed after -jar is complete.
+            writeStub(
+                    "srun",
+                    "touch \"" + temp + "/srun-called\"\n"
+                            + "while [ \"$1\" != -jar ]; do shift; done\n"
+                            + "[ \"$(cat \"$2\")\" = complete ]\n");
+            // The script only sleeps between download attempts.
+            writeStub("sleep", "exit 0\n");
+        }
+
+        @Test
+        void simultaneousLaunchesEachRunACompleteJar() throws Exception {
+            writeStub("curl", "printf comp > \"$3\"\n/bin/sleep 1\nprintf lete >> \"$3\"\n");
+
+            List<Process> launches = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                launches.add(launch("agent-" + i));
+            }
+
+            for (int i = 0; i < launches.size(); i++) {
+                assertEquals(0, exitCode(launches.get(i)), "agent-" + i + ": " + log("agent-" + i));
+                assertFalse(Files.exists(workdir.resolve("agents/agent-" + i)));
+            }
+            assertFalse(Files.exists(workdir.resolve("agent.jar")));
+        }
+
+        @Test
+        void corruptSharedJarIsIgnored() throws Exception {
+            Files.writeString(workdir.resolve("agent.jar"), "comp");
+            writeStub("curl", "printf complete > \"$3\"\n");
+
+            assertEquals(0, exitCode(launch(AGENT_NAME)), log(AGENT_NAME));
+        }
+
+        @Test
+        void droppedConnectionIsRetried() throws Exception {
+            writeStub(
+                    "curl",
+                    "echo call >> \"" + temp + "/curl-calls\"\n"
+                            + "printf comp > \"$3\"\n"
+                            + "[ \"$(wc -l < \"" + temp + "/curl-calls\")\" -ge 2 ] || exit 56\n"
+                            + "printf complete > \"$3\"\n");
+
+            assertEquals(0, exitCode(launch(AGENT_NAME)), log(AGENT_NAME));
+            assertEquals(2, Files.readAllLines(temp.resolve("curl-calls")).size());
+        }
+
+        @Test
+        void failedDownloadStopsTheLaunchAndLeavesNoJar() throws Exception {
+            writeStub("curl", "echo call >> \"" + temp + "/curl-calls\"\nprintf comp > \"$3\"\nexit 56\n");
+
+            assertEquals(1, exitCode(launch(AGENT_NAME)), log(AGENT_NAME));
+
+            assertEquals(3, Files.readAllLines(temp.resolve("curl-calls")).size());
+            assertFalse(Files.exists(temp.resolve("srun-called")));
+            assertFalse(Files.exists(workdir.resolve("agents/" + AGENT_NAME)));
+            assertFalse(Files.exists(workdir.resolve("agent.jar")));
+        }
+
+        private Process launch(String agentName) throws IOException {
+            SlurmJobTemplate template = baseTemplate();
+            template.setCurrentWorkingDirectory(workdir.toString());
+            AgentLaunchConfig agent = new AgentLaunchConfig();
+            agent.setDownloadJar(true);
+            template.setAgent(agent);
+            String script = new SlurmJobBuilder(template, agentName, JENKINS_URL, SECRET)
+                    .build()
+                    .getScript();
+
+            Path scriptFile = Files.writeString(temp.resolve(agentName + ".sh"), script);
+            ProcessBuilder process = new ProcessBuilder("bash", scriptFile.toString());
+            process.environment().put("PATH", bin + ":/usr/local/bin:/usr/bin:/bin");
+            process.redirectErrorStream(true);
+            process.redirectOutput(temp.resolve(agentName + ".log").toFile());
+            return process.start();
+        }
+
+        private int exitCode(Process process) throws InterruptedException {
+            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+            }
+            assertTrue(finished, "script did not finish");
+            return process.exitValue();
+        }
+
+        private String log(String agentName) throws IOException {
+            return Files.readString(temp.resolve(agentName + ".log"));
+        }
+
+        private void writeStub(String name, String body) throws IOException {
+            Path stub = Files.writeString(bin.resolve(name), "#!/bin/bash\n" + body);
+            assertTrue(stub.toFile().setExecutable(true));
+        }
     }
 
     @Test

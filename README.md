@@ -396,7 +396,9 @@ agent {
 ```
 
 Set `"download_jar": true` in the `agent` block (or enable **Download Agent JAR** in the UI)
-to fetch `agent.jar` from the controller into the job workdir on first run.
+to fetch `agent.jar` from the controller at every launch. Each agent downloads its own copy into
+its private directory (`{workdir}/agents/{agent}`), which is removed when the job exits. To avoid
+the download, preinstall the JAR on the nodes and set `jar_path` instead.
 
 ## Native agent fields
 
@@ -566,9 +568,9 @@ During a build, paths on the allocated node look like this (with default `{workd
 {workdir}/                          ← Slurm WorkDir (shared parent)
 ├── slurm-{jobId}.out               ← Slurm stdout (shown in build log hints)
 ├── slurm-{jobId}.err               ← Slurm stderr (if configured separately)
-├── agent.jar                       ← cached here when Download Agent JAR is enabled
 └── agents/
     └── {agent}/                    ← Jenkins remoteFS + remoting -workDir
+        ├── agent.jar               ← downloaded here when Download Agent JAR is enabled
         ├── remoting/               ← Remoting logs
         └── workspace/
             └── {folder}/

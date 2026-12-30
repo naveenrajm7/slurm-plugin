@@ -13,7 +13,7 @@
   </f:entry>
 
   <f:entry field="downloadJar" title="Download Agent JAR"
-           description="Download agent.jar from the Jenkins controller at job start (cached in the working directory). Requires network access from compute nodes.">
+           description="Download agent.jar from the Jenkins controller at every job start, into the agent's private directory. Requires network access from compute nodes.">
     <f:checkbox/>
   </f:entry>
 
