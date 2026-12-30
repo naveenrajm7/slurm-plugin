@@ -87,7 +87,10 @@ A custom batch script is left unchanged.
 is created when the job starts and deleted when the job exits. Jenkins uses that same path
 as the agent remote root, so each agent has its own `workspace/`.
 
-With **Download Agent JAR** enabled, the JAR is cached under `{workdir}/agent.jar` on first run.
+With **Download Agent JAR** enabled, every launch downloads the JAR to
+`{workdir}/agents/{agent}/agent.jar`, and it is deleted with the agent directory. Agents on the
+same node do not share a copy. A failed download is tried up to three times. A `{workdir}/agent.jar` left by an older plugin version is not used
+and can be deleted.
 
 ## Troubleshooting
 

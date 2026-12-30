@@ -544,24 +544,36 @@ public class SlurmJobBuilder {
             jarReference = AgentLaunchConfig.CONTAINER_JAR_PATH;
         } else if (agent != null && agent.getDownloadJar()) {
             javaPath = agent.getJavaPath();
-            script.append("AGENT_JAR=")
-                    .append(shellQuote(workdir + "/agent.jar"))
-                    .append("\n");
-            script.append("if [ ! -f \"$AGENT_JAR\" ]; then\n");
-            script.append("  echo 'Downloading Jenkins agent JAR...'\n");
+            // Each agent downloads its own copy into its private root. A jar shared through the
+            // working directory could be run by one job while another was still writing it.
+            script.append("AGENT_JAR=\"$JENKINS_AGENT_ROOT/agent.jar\"\n");
+            // Every launch downloads, so one dropped connection must not fail the agent. The loop is
+            // used because curl --retry does not cover a connection reset before curl 7.71.
+            script.append("download_agent_jar() {\n");
             script.append("  if command -v curl >/dev/null 2>&1; then\n");
-            script.append("    curl -fsSL -o \"$AGENT_JAR\" \"")
+            script.append("    curl -fsSL -o \"$AGENT_JAR\" --connect-timeout 15 --speed-limit 1 --speed-time 30 \"")
                     .append(escapeForDoubleQuotedShell(jenkinsUrl))
                     .append("jnlpJars/agent.jar\"\n");
             script.append("  elif command -v wget >/dev/null 2>&1; then\n");
-            script.append("    wget -q -O \"$AGENT_JAR\" \"")
+            script.append("    wget -q -O \"$AGENT_JAR\" -T 30 \"")
                     .append(escapeForDoubleQuotedShell(jenkinsUrl))
                     .append("jnlpJars/agent.jar\"\n");
             script.append("  else\n");
             script.append("    echo 'ERROR: curl or wget required to download agent.jar' >&2\n");
             script.append("    exit 1\n");
             script.append("  fi\n");
-            script.append("fi\n");
+            script.append("}\n");
+            script.append("echo 'Downloading Jenkins agent JAR...'\n");
+            script.append("attempt=1\n");
+            script.append("until download_agent_jar; do\n");
+            script.append("  if [ \"$attempt\" -ge 3 ]; then\n");
+            script.append("    echo 'ERROR: agent.jar download failed after 3 attempts' >&2\n");
+            script.append("    exit 1\n");
+            script.append("  fi\n");
+            script.append("  attempt=$((attempt + 1))\n");
+            script.append("  echo \"Download failed, starting attempt $attempt of 3...\"\n");
+            script.append("  sleep 5\n");
+            script.append("done\n");
             jarReference = "\"$AGENT_JAR\"";
         } else {
             javaPath = agent != null ? agent.getJavaPath() : AgentLaunchConfig.DEFAULT_JAVA_PATH;

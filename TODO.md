@@ -43,6 +43,12 @@ Issues and items to revisit, discovered during AI-assisted development and valid
 
 ## Done
 
+- [x] **Simultaneous first launches raced on the agent.jar download (issue #78)** (`fix/issue-78-agent-jar-race`)
+  - Native launch with `downloadJar` shared `{workdir}/agent.jar`, so a job could run a jar another job was still writing
+  - Each agent now downloads its own copy to `{workdir}/agents/{agent}/agent.jar` at every launch; the exit trap removes it. Same idea as the K8s plugin's per-pod `emptyDir` for `agentInjection`
+  - The download is tried up to three times. A live burst of eight agents lost one to a connection reset before this was added
+  - Not changed: VMoCS keeps its check for an existing jar, because the path is inside the job's own guest
+
 - [x] **Builds aborted when Slurm could not allocate a node (issue #74)** (`fix/issue-74-keep-builds-queued`)
   - Only an invalid job from a template written in the pipeline (`slurmJobTemplate` / declarative `agent slurm`) cancels the build it claimed. Slurm errors for an invalid request (partition, account, QOS and similar) count even when they come back as HTTP 500 (part of #63)
   - No node or capacity (error 2014 and similar), HTTP 405, a job that fails or passes its deadline before RUNNING, NODE_FAIL / BOOT_FAIL, and any rejected static template leave the build queued and say why in the console
