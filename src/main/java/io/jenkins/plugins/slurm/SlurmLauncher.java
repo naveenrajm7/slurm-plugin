@@ -57,7 +57,8 @@ public class SlurmLauncher extends JNLPLauncher {
 
     private static final long[] DEFAULT_SUBMIT_BACKOFF_MS = {500L, 1000L, 2000L};
 
-    private volatile boolean launched = false;
+    /** Set when the agent connects. Persisted. */
+    volatile boolean launched = false;
 
     /**
      * Persisted. {@link #problem} is transient, so the save inside {@code setTemporarilyOffline}
@@ -100,6 +101,11 @@ public class SlurmLauncher extends JNLPLauncher {
     /** True once a launch has failed and must not be retried. Survives a node save. */
     public boolean isLaunchFailed() {
         return launchFailed;
+    }
+
+    /** True once the agent has connected. Survives a node save. */
+    boolean hasConnected() {
+        return launched;
     }
 
     @Override

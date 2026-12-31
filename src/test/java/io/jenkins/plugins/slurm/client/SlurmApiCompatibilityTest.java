@@ -88,6 +88,7 @@ class SlurmApiCompatibilityTest {
                         "standard_input",
                         "nice",
                         "reboot",
+                        "requeue",
                         "minimum_cpus",
                         "maximum_cpus",
                         "sockets_per_node",

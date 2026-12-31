@@ -83,6 +83,37 @@ public class SlurmJobBuilderTest {
         assertTrue(script.contains("-workDir \"$JENKINS_AGENT_ROOT\""));
     }
 
+    @Test
+    public void testJobsAreNotRequeuedAndGeneratedScriptsRefuseARestart() {
+        SlurmJobTemplate nativeTemplate = baseTemplate();
+        AgentLaunchConfig agent = new AgentLaunchConfig();
+        agent.setJarPath("/opt/jenkins/agent.jar");
+        agent.setSetupScript("module load java/21");
+        nativeTemplate.setAgent(agent);
+
+        SlurmJobTemplate pyxisTemplate = baseTemplate();
+        PyxisConfig pyxis = new PyxisConfig();
+        pyxis.setContainerImage("/path/to/image.sqsh");
+        pyxisTemplate.setPyxis(pyxis);
+
+        for (SlurmJobTemplate template : List.of(nativeTemplate, pyxisTemplate, vmocsTemplate(2))) {
+            JobDescMsg job = new SlurmJobBuilder(template, AGENT_NAME, JENKINS_URL, SECRET).build();
+            assertEquals(Boolean.FALSE, job.getRequeue());
+            // First command after the shell options, so a restarted job touches nothing.
+            assertTrue(
+                    job.getScript()
+                            .startsWith("#!/bin/bash\nset -euo pipefail\n"
+                                    + "if [ \"${SLURM_RESTART_COUNT:-0}\" -gt 0 ]; then\n"),
+                    job.getScript());
+        }
+
+        SlurmJobTemplate custom = baseTemplate();
+        custom.setScript("#!/bin/bash\necho custom\n");
+        JobDescMsg job = new SlurmJobBuilder(custom, AGENT_NAME, JENKINS_URL, SECRET).build();
+        assertEquals(Boolean.FALSE, job.getRequeue());
+        assertEquals("#!/bin/bash\necho custom\n", job.getScript());
+    }
+
     /** Runs the generated script with stub {@code curl} and {@code srun} commands. */
     @Nested
     @DisabledOnOs(value = OS.WINDOWS, disabledReason = "runs the generated bash script")
@@ -157,7 +188,23 @@ public class SlurmJobBuilderTest {
             assertFalse(Files.exists(workdir.resolve("agent.jar")));
         }
 
+        @Test
+        void restartedJobStopsBeforeTheAgentStarts() throws Exception {
+            writeStub("curl", "echo call >> \"" + temp + "/curl-calls\"\nprintf complete > \"$3\"\n");
+
+            assertEquals(1, exitCode(launch(AGENT_NAME, "1")), log(AGENT_NAME));
+
+            assertTrue(log(AGENT_NAME).contains("Slurm restarted this job"), log(AGENT_NAME));
+            assertFalse(Files.exists(temp.resolve("curl-calls")));
+            assertFalse(Files.exists(temp.resolve("srun-called")));
+            assertFalse(Files.exists(workdir.resolve("agents/" + AGENT_NAME)));
+        }
+
         private Process launch(String agentName) throws IOException {
+            return launch(agentName, null);
+        }
+
+        private Process launch(String agentName, String restartCount) throws IOException {
             SlurmJobTemplate template = baseTemplate();
             template.setCurrentWorkingDirectory(workdir.toString());
             AgentLaunchConfig agent = new AgentLaunchConfig();
@@ -170,6 +217,10 @@ public class SlurmJobBuilderTest {
             Path scriptFile = Files.writeString(temp.resolve(agentName + ".sh"), script);
             ProcessBuilder process = new ProcessBuilder("bash", scriptFile.toString());
             process.environment().put("PATH", bin + ":/usr/local/bin:/usr/bin:/bin");
+            process.environment().remove("SLURM_RESTART_COUNT");
+            if (restartCount != null) {
+                process.environment().put("SLURM_RESTART_COUNT", restartCount);
+            }
             process.redirectErrorStream(true);
             process.redirectOutput(temp.resolve(agentName + ".log").toFile());
             return process.start();
