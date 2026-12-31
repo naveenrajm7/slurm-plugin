@@ -36,6 +36,8 @@ import jenkins.util.SystemProperties;
  * back, and {@code OnceRetentionStrategy} will not retry a launcher that has already failed.
  * A job that is still PENDING is left running. A permanently failed launch is removed after the
  * offline grace even if that job is still queued. {@code keepJobOnFailure} keeps a running allocation.
+ * A job that is PENDING again after its agent had connected was requeued. That agent cannot continue
+ * its build, so it is handled like a disconnected agent whose job is RUNNING.
  *
  * <p>Like the Kubernetes reaper, this reacts to the backing resource and the remoting channel, not
  * to the Jenkins offline flag. A computer that is still connected but temporarily offline (the
@@ -125,7 +127,8 @@ public class SlurmReaper extends AsyncPeriodicWork {
 
         SlurmCloud cloud = cloudOrNull(agent);
         JobLookup lookup = lookupJob(cloud, jobId);
-        if (lookup.unknown || (lookup.pending && !launchFailed)) {
+        boolean waitingForNode = lookup.pending && (launcher == null || !launcher.hasConnected());
+        if (lookup.unknown || (waitingForNode && !launchFailed)) {
             // A launch that is still waiting for a machine, or a status we could not read.
             // Cancelling here would drop a job that may still be queued. A launch that has
             // already failed permanently is not this case: it falls through and is removed
@@ -134,19 +137,22 @@ public class SlurmReaper extends AsyncPeriodicWork {
             return;
         }
         if (lookup.missing || lookup.terminal) {
+            if (!launchFailed) {
+                logLostAgent(agent, lookup.status);
+            }
             removeNode(jenkins, agent, cloud, false);
             return;
         }
 
-        // RUNNING, or a PENDING job whose launch already failed. Never cancel a job that
-        // is still queued. A running allocation is kept when the template says so.
-        if (!lookup.pending && !slurmComputer.isIdle()) {
+        // RUNNING, requeued, or a PENDING job whose launch already failed. Never cancel a job that
+        // is still queued for its first node. A running allocation is kept when the template says so.
+        if (!waitingForNode && !slurmComputer.isIdle()) {
             // A build still holds an executor. The grace period starts once it has ended.
             OFFLINE_SINCE.remove(agent.getNodeName());
             return;
         }
-        boolean cancelJob = !lookup.pending && !keepsJobOnFailure(agent, cloud);
-        if (launchFailed && !lookup.pending) {
+        boolean cancelJob = !waitingForNode && !keepsJobOnFailure(agent, cloud);
+        if (launchFailed && !waitingForNode) {
             removeNode(jenkins, agent, cloud, cancelJob);
             return;
         }
@@ -203,6 +209,23 @@ public class SlurmReaper extends AsyncPeriodicWork {
         OFFLINE_SINCE.remove(agent.getNodeName());
     }
 
+    /** Tells the build which Slurm job and node it lost. A failed launch has already reported itself. */
+    private static void logLostAgent(@NonNull SlurmAgent agent, @CheckForNull SlurmJobStatus status) {
+        String jobId = agent.getSlurmJobId();
+        String nodes = status != null ? status.assignedNodes() : null;
+        SlurmJobStatus lost = new SlurmJobStatus(
+                jobId,
+                status != null ? status.getState() : null,
+                status != null ? status.getStateReason() : null,
+                nodes != null ? nodes : agent.getNodeList());
+        String message = "Lost agent " + agent.getNodeName() + ". " + lost.formatForDisplay()
+                + (lost.isMissing() && lost.assignedNodes() != null ? ", last seen on " + lost.assignedNodes() : "")
+                + ". Removing the agent.";
+        LOGGER.warning(message);
+        agent.getRunListener().getLogger().println("[Slurm] " + message);
+        agentLog(agent).println("[Slurm] " + message);
+    }
+
     @NonNull
     private static String reapReason(@NonNull SlurmAgent agent) {
         Computer computer = agent.toComputer();
@@ -254,7 +277,7 @@ public class SlurmReaper extends AsyncPeriodicWork {
             }
             String state = status.getState();
             if (SlurmClient.isTerminalState(state)) {
-                return JobLookup.terminal();
+                return JobLookup.terminal(status);
             }
             // A missing state is how slurmrestd reports a job that has not started yet.
             if (state == null || "PENDING".equals(state)) {
@@ -287,31 +310,41 @@ public class SlurmReaper extends AsyncPeriodicWork {
         final boolean pending;
         final boolean unknown;
 
-        private JobLookup(boolean missing, boolean terminal, boolean pending, boolean unknown) {
+        /** Set for a terminal job only. */
+        @CheckForNull
+        final SlurmJobStatus status;
+
+        private JobLookup(
+                boolean missing,
+                boolean terminal,
+                boolean pending,
+                boolean unknown,
+                @CheckForNull SlurmJobStatus status) {
             this.missing = missing;
             this.terminal = terminal;
             this.pending = pending;
             this.unknown = unknown;
+            this.status = status;
         }
 
         static JobLookup missing() {
-            return new JobLookup(true, false, false, false);
+            return new JobLookup(true, false, false, false, null);
         }
 
-        static JobLookup terminal() {
-            return new JobLookup(false, true, false, false);
+        static JobLookup terminal(@NonNull SlurmJobStatus status) {
+            return new JobLookup(false, true, false, false, status);
         }
 
         static JobLookup pending() {
-            return new JobLookup(false, false, true, false);
+            return new JobLookup(false, false, true, false, null);
         }
 
         static JobLookup running() {
-            return new JobLookup(false, false, false, false);
+            return new JobLookup(false, false, false, false, null);
         }
 
         static JobLookup unknown() {
-            return new JobLookup(false, false, false, true);
+            return new JobLookup(false, false, false, true, null);
         }
     }
 }

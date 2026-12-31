@@ -43,6 +43,12 @@ Issues and items to revisit, discovered during AI-assisted development and valid
 
 ## Done
 
+- [x] **Slurm restarted agent jobs after a node failure (issue #82)** (`fix/issue-82-node-failure-requeue`)
+  - Every job is submitted with `requeue: false`. Generated scripts exit before the agent starts when `SLURM_RESTART_COUNT` is above 0; custom scripts are unchanged
+  - `SlurmReaper` names the job, state and node in the build log when it removes an agent whose job ended. An agent that had connected and whose job is PENDING again is removed and its job cancelled once idle past the grace
+  - A `PENDING` reading does not end a running build, because a federated job can read as PENDING while it runs
+  - Not added: a template option for `requeue`, and a `slurmAgent()` retry condition. `retry(conditions: [agent()])` covers a lost agent
+
 - [x] **Simultaneous first launches raced on the agent.jar download (issue #78)** (`fix/issue-78-agent-jar-race`)
   - Native launch with `downloadJar` shared `{workdir}/agent.jar`, so a job could run a jar another job was still writing
   - Each agent now downloads its own copy to `{workdir}/agents/{agent}/agent.jar` at every launch; the exit trap removes it. Same idea as the K8s plugin's per-pod `emptyDir` for `agentInjection`

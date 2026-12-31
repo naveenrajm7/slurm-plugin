@@ -128,6 +128,10 @@ public class SlurmJobBuilder {
         // Set job name (required)
         jobDesc.setName(agentName);
 
+        // The cluster default may restart a job on another node after a node failure. The workspace
+        // and processes are gone by then, so the agent must be reported as lost (issue #82).
+        jobDesc.setRequeue(false);
+
         // Set partition if specified
         if (template.getPartition() != null && !template.getPartition().trim().isEmpty()) {
             jobDesc.setPartition(template.getPartition());
@@ -502,6 +506,7 @@ public class SlurmJobBuilder {
 
         script.append("#!/bin/bash\n");
         script.append("set -euo pipefail\n");
+        appendRestartGuard(script);
 
         if (template.getMinimumNodes() != null && template.getMinimumNodes() > 1) {
             LOGGER.info(String.format(
@@ -621,6 +626,7 @@ public class SlurmJobBuilder {
         StringBuilder script = new StringBuilder();
         script.append("#!/bin/bash\n");
         script.append("set -euo pipefail\n");
+        appendRestartGuard(script);
 
         String workdir = template.getCurrentWorkingDirectory();
         if (workdir == null || workdir.trim().isEmpty()) {
@@ -799,6 +805,17 @@ public class SlurmJobBuilder {
         }
         String customScript = template.getScript();
         return customScript == null || customScript.trim().isEmpty();
+    }
+
+    /**
+     * Stops a job that Slurm started again, for example after an administrator requeued it. Its agent
+     * would connect under the old name, and Jenkins would resume the build without its workspace.
+     */
+    private static void appendRestartGuard(StringBuilder script) {
+        script.append("if [ \"${SLURM_RESTART_COUNT:-0}\" -gt 0 ]; then\n");
+        script.append("  echo 'ERROR: Slurm restarted this job; not reconnecting the Jenkins agent' >&2\n");
+        script.append("  exit 1\n");
+        script.append("fi\n");
     }
 
     /**

@@ -660,6 +660,42 @@ sacct -j 12345 --format=JobID,State,ExitCode,NodeList
 * If the Slurm job fails instantly, check [Paths reference](#paths-reference) — especially
   `current_working_directory` on compute nodes and the cloud **Jenkins URL** agents use.
 
+## A compute node fails during a build
+
+The plugin submits every job with `requeue` set to `false`, whatever the cluster default is, so
+Slurm does not start the agent again on another node. The workspace and running processes are
+lost with the node. Jenkins removes the agent, and the build log names the Slurm job, its state
+and the node:
+
+```
+[Slurm] Lost agent my-cloud-gpu-1712345678901-1. Slurm job 12345: NODE_FAIL on node07. Removing the agent.
+```
+
+To run the work again on a new agent, wrap the `node` block in `retry` with the `agent()` condition:
+
+```groovy
+retry(count: 2, conditions: [agent()]) {
+    node('gpu') {
+        checkout scm
+        sh 'make test'
+    }
+}
+```
+
+In a declarative pipeline, use `retries` in the agent block, for example
+`agent { label { label 'gpu'; retries 2 } }`. The retry starts once the agent is removed, which is
+within about a minute of Slurm ending the job. If Slurm has not noticed the failure after five
+minutes (see `SlurmdTimeout`), Pipeline gives up on the agent and retries anyway. The build log then
+does not show `NODE_FAIL`.
+
+Generated batch scripts also exit before starting the agent when Slurm restarts a job anyway, for
+example after an administrator requeues it. A custom batch script is submitted unchanged. Add the
+same check to it:
+
+```bash
+if [ "${SLURM_RESTART_COUNT:-0}" -gt 0 ]; then exit 1; fi
+```
+
 ## Enable debug logging
 
 Add a [Jenkins log recorder](https://www.jenkins.io/doc/book/system-administration/viewing-logs/) for

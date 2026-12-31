@@ -226,6 +226,51 @@ class SlurmReaperTest {
     }
 
     @Test
+    void nodeFailure_isNamedInTheBuildLogAndRetryRunsOnANewAgent(JenkinsRule j) throws Exception {
+        StatusCloud cloud = cloud(j, "reap-node-fail");
+        cloud.status = new SlurmJobStatus("80", "NODE_FAIL", null, "nid1");
+        SlurmAgent lost = connectedAgent(j, cloud, "node-fail-first", "80");
+        WorkflowJob job = j.createProject(WorkflowJob.class, "retry-after-node-failure");
+        job.setDefinition(new CpsFlowDefinition(
+                "retry(count: 2, conditions: [agent()]) { node('linux') { echo \"on ${env.NODE_NAME}\"; "
+                        + "if (env.NODE_NAME == 'node-fail-first') { sleep 600 } } }",
+                true));
+        WorkflowRun build = job.scheduleBuild2(0).waitForStart();
+        j.waitForMessage("on node-fail-first", build);
+        lost.toComputer()
+                .disconnect(new OfflineCause.ChannelTermination(new java.io.IOException("node died")))
+                .get(30, TimeUnit.SECONDS);
+
+        SlurmReaper.reap(1_000_000L, 60_000);
+
+        assertNull(j.jenkins.getNode("node-fail-first"));
+        assertTrue(cloud.cancelled.isEmpty(), "a finished job is not signalled");
+        j.waitForMessage(
+                "[Slurm] Lost agent node-fail-first. Slurm job 80: NODE_FAIL on nid1. Removing the agent.", build);
+        connectedAgent(j, cloud, "node-fail-second", "81");
+        j.assertBuildStatusSuccess(j.waitForCompletion(build));
+        j.assertLogContains("on node-fail-second", build);
+    }
+
+    @Test
+    void requeuedJobOfAConnectedAgent_isCancelledAfterGrace(JenkinsRule j) throws Exception {
+        StatusCloud cloud = cloud(j, "reap-requeued");
+        cloud.status = new SlurmJobStatus("82", "PENDING", "BeginTime", null);
+        SlurmLauncher launcher = new SlurmLauncher();
+        launcher.launched = true;
+        SlurmAgent agent = agent(cloud, "requeued", launcher);
+        agent.setSlurmJobId("82");
+        j.jenkins.addNode(agent);
+
+        long now = 1_000_000L;
+        SlurmReaper.reap(now, 60_000);
+        assertNotNull(j.jenkins.getNode(agent.getNodeName()), "inside the grace period the agent stays");
+        SlurmReaper.reap(now + 60_000, 60_000);
+        assertNull(j.jenkins.getNode(agent.getNodeName()));
+        assertEquals(List.of("82"), cloud.cancelled);
+    }
+
+    @Test
     void liveJobIds_skipOfflineAgentsAndKeepConnectingOnes(JenkinsRule j) throws Exception {
         StatusCloud cloud = cloud(j, "gc-live");
         SlurmAgent offline = agent(cloud, "gc-offline");

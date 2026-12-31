@@ -71,6 +71,10 @@ Without Pyxis, the plugin emits roughly:
 ```bash
 #!/bin/bash
 set -euo pipefail
+if [ "${SLURM_RESTART_COUNT:-0}" -gt 0 ]; then
+  echo 'ERROR: Slurm restarted this job; not reconnecting the Jenkins agent' >&2
+  exit 1
+fi
 mkdir -p /tmp/jenkins
 JENKINS_AGENT_ROOT=/tmp/jenkins/agents/{agent}
 mkdir -p "$JENKINS_AGENT_ROOT"
